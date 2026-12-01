@@ -76,6 +76,7 @@ private:
   bool ConfirmLargeCopernicusRequest();
   bool ValidateUkvRequest();
   bool ValidateMetNoRequest();
+  bool ValidateRtofsRequest();
   bool AutoWouldUseMarineIe() const;
   bool NeedsCopernicusCredentials() const;
   bool IsOfflineTidalSelected() const;
@@ -200,6 +201,7 @@ private:
   long m_processPid{0};
   wxLongLong m_processStarted;
   bool m_hasCurrentViewPort{false};
+  bool m_areaSeededFromChart{false};
   PlugIn_ViewPort m_currentViewPort{};
   wxString m_currentCommand;
   wxString m_jobPath;
