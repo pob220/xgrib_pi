@@ -13,6 +13,7 @@
 #include <jasper/jasper.h>
 
 #include "GribReader.h"
+#include "GribRecordSet.h"
 #include "GribVectorPolicy.h"
 #include "GribV2Record.h"
 
@@ -445,6 +446,15 @@ int main(int argc, char** argv) {
   Expect(!xgrib::IsRenderableCurrentRecordPair(firstU, firstV),
          "one implausible vector must reject the complete current record pair");
   firstU->setValue(0, 0, original);
+
+  GribRecordSet displayed(1);
+  displayed.m_GribRecordPtrArray[Idx_SEACURRENT_VX] = firstU;
+  auto* mutableGrid = displayed.MutableRecord(Idx_SEACURRENT_VX);
+  Expect(mutableGrid != firstU, "overlay must own a grid before filling it");
+  mutableGrid->setValue(0, 0, original + 1.0);
+  Expect(firstU->getValue(0, 0) == original, "rendering must preserve decoded forecast cells");
+  Expect(displayed.MutableRecord(Idx_SEACURRENT_VX) == mutableGrid,
+         "repeated rendering should reuse the display grid");
 
   std::cout << "xGRIB reader accepted native generator output\n";
   return 0;

@@ -57,6 +57,7 @@ public:
   void openFile(const wxString fname);
   bool isOk() { return ok; }
   bool isResourceLimitExceeded() const { return resourceLimitExceeded; }
+  std::size_t RetainedBytes() const { return retainedBytes; }
   long getFileSize() { return fileSize; }
   wxString getFileName() { return fileName; }
 

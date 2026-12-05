@@ -46,6 +46,7 @@
 #endif  // precompiled headers
 #include <wx/fileconf.h>
 #include <wx/glcanvas.h>
+#include <memory>
 
 #include "GribUIDialogBase.h"
 #include "CursorData.h"
@@ -290,7 +291,7 @@ public:
   grib_pi *pPlugIn;
   GribRequestSetting *pReq_Dialog;
   /** Currently active GRIB file being displayed. */
-  GRIBFile *m_bGRIBActiveFile;
+  std::shared_ptr<GRIBFile> m_bGRIBActiveFile;
   bool m_bDataPlot[GribOverlaySettings::GEO_ALTITUDE];  // only for no altitude
                                                         // parameters
   bool m_CDataIsShown;
@@ -488,6 +489,7 @@ public:
    * @return true if at least one valid GRIB record was loaded.
    */
   bool IsOK(void) { return m_bOK; }
+  std::size_t DecodedBytes() const;
   /**
    * Gets the list of source filenames being used.
    * When newestFile=true, will contain only the newest file.

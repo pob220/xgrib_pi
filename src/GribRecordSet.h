@@ -191,6 +191,13 @@ public:
    *
    * Records not owned by this set are left untouched.
    */
+  GribRecord* MutableRecord(int index) {
+    auto* record = m_GribRecordPtrArray[index];
+    if (record && !m_GribRecordUnref[index])
+      SetUnRefGribRecord(index, new GribRecord(*record));
+    return m_GribRecordPtrArray[index];
+  }
+
   void RemoveGribRecords() {
     for (int i = 0; i < Idx_COUNT; i++) {
       if (m_GribRecordUnref[i] == true) {

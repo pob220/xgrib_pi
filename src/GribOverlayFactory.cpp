@@ -1639,8 +1639,17 @@ void GRIBOverlayFactory::RenderGribDirectionArrows(int settings,
   pGRX = pGR[idx];
   pGRY = pGR[idy];
   if (!pGRX || !pGRY) return;
-  if (!pGRX->isFilled()) FillGrid(pGRX);
-  if (!pGRY->isFilled()) FillGrid(pGRY);
+  // Gap filling is a rendering operation. Preserve the decoded source grids
+  // for point queries and for any live routing forecast lease.
+  if (!pGRX->isFilled()) {
+    pGRX = m_pGribTimelineRecordSet->MutableRecord(idx);
+    FillGrid(pGRX);
+  }
+  pGRY = pGR[idy];
+  if (!pGRY->isFilled()) {
+    pGRY = m_pGribTimelineRecordSet->MutableRecord(idy);
+    FillGrid(pGRY);
+  }
 
   const auto& directionSettings = m_Settings.Settings[settings];
   int arrowWidth = 2;
@@ -1859,7 +1868,10 @@ void GRIBOverlayFactory::RenderGribOverlayMap(int settings, GribRecord **pGR,
     pGRA = pGRM;
   }
 
-  if (!pGRA->isFilled()) FillGrid(pGRA);
+  if (!pGRA->isFilled()) {
+    if (!pGRM) pGRA = m_pGribTimelineRecordSet->MutableRecord(idx);
+    FillGrid(pGRA);
+  }
 
   wxPoint porg;
   GetCanvasPixLL(vp, &porg, pGRA->getLatMax(), pGRA->getLonMin());

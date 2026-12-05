@@ -40,6 +40,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <new>
+#include "ReadOnlyGribForecast.h"
 #include <jasper/jasper.h>
 
 #include "GribProtocolVersion.h"
@@ -900,6 +902,52 @@ void grib_pi::SetPluginMessage(wxString& message_id, wxString& message_body) {
       wxString out;
       w.Write(v, out);
       SendPluginMessage(wxString("GRIB_VALUES"), out);
+    }
+  } else if (message_id == "WR_READ_ONLY_GRIB_REQUEST") {
+    if (!m_pGribCtrlBar) return;
+    const auto file = m_pGribCtrlBar->m_bGRIBActiveFile;
+    if (!file || !file->IsOK()) return;
+    wxJSONValue reply;
+    if (wxJSONReader().Parse(message_body, &reply) != 0 ||
+        !reply.HasMember("RequestToken") ||
+        reply["Version"].AsInt() != kReadOnlyGribForecastVersion)
+      return;
+    const auto& source = *file->GetRecordSetArrayPtr();
+    if (source.IsEmpty()) return;
+
+    using FileOwner = std::shared_ptr<GRIBFile>;
+    static const int module_anchor = 0;
+    const ReadOnlyGribForecastLeaseV1 lease{
+        &file, &module_anchor,
+        [](const void* context) noexcept -> void* {
+          return new (std::nothrow) FileOwner(*static_cast<const FileOwner*>(context));
+        },
+        [](void* handle) noexcept { delete static_cast<FileOwner*>(handle); }};
+    try {
+      std::vector<const GribRecordSet*> rows;
+      rows.reserve(source.GetCount());
+      for (std::size_t i = 0; i < source.GetCount(); ++i)
+        rows.push_back(&source.Item(i));
+      const auto pointer = [](const void* address) {
+        char text[64];
+        snprintf(text, sizeof text, "%p", address);
+        return wxString::From8BitData(text);
+      };
+      reply["Lease"] = pointer(&lease);
+      reply["LeaseSize"] = static_cast<int>(sizeof(lease));
+      reply["Records"] = pointer(rows.data());
+      reply["Count"] = static_cast<int>(rows.size());
+      reply["DecodedBytes"] = wxString::Format("%llu",
+          static_cast<unsigned long long>(file->DecodedBytes()));
+      reply["SetSize"] = static_cast<int>(sizeof(GribRecordSet));
+      reply["GridSize"] = static_cast<int>(sizeof(GribRecord));
+      reply["Fields"] = static_cast<int>(Idx_COUNT);
+      // Both descriptors are borrowed only for this synchronous message.
+      wxString message;
+      wxJSONWriter().Write(reply, message);
+      SendPluginMessage("WR_READ_ONLY_GRIB_REPLY", message);
+    } catch (const std::bad_alloc&) {
+      // An unanswered request lets Weather Routing use the timeline service.
     }
   } else if (message_id == "GRIB_VERSION_REQUEST") {
     wxJSONValue v;

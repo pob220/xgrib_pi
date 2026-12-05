@@ -650,7 +650,7 @@ void GRIBUICtrlBar::OpenFile(bool newestFile) {
   pPlugIn->GetGRIBOverlayFactory()->ClearParticles();
   m_Altitude = 0;
   m_FileIntervalIndex = m_OverlaySettings.m_SlicesPerUpdate;
-  delete m_bGRIBActiveFile;
+  m_bGRIBActiveFile.reset();
   delete m_pTimelineSet;
   m_pTimelineSet = nullptr;
   m_sTimeline->SetValue(0);
@@ -672,7 +672,7 @@ void GRIBUICtrlBar::OpenFile(bool newestFile) {
     newestFile = true;
   }
 
-  m_bGRIBActiveFile = new GRIBFile(m_file_names, pPlugIn->GetCopyFirstCumRec(),
+  m_bGRIBActiveFile = std::make_shared<GRIBFile>(m_file_names, pPlugIn->GetCopyFirstCumRec(),
                                    pPlugIn->GetCopyMissWaveRec(), newestFile);
 
   ArrayOfGribRecordSets* rsa = m_bGRIBActiveFile->GetRecordSetArrayPtr();
@@ -686,8 +686,7 @@ void GRIBUICtrlBar::OpenFile(bool newestFile) {
     title.Append(fn.GetFullPath());
 #endif
     if (rsa->GetCount() == 0) {  // valid but empty file
-      delete m_bGRIBActiveFile;
-      m_bGRIBActiveFile = nullptr;
+      m_bGRIBActiveFile.reset();
       title.Prepend(_("Error! ")).Append(_(" contains no valid data!"));
     } else {
       PopulateComboDataList();
@@ -721,8 +720,7 @@ void GRIBUICtrlBar::OpenFile(bool newestFile) {
       }
     }
   } else {
-    delete m_bGRIBActiveFile;
-    m_bGRIBActiveFile = nullptr;
+    m_bGRIBActiveFile.reset();
     title = _("No valid GRIB file");
   }
   pPlugIn->GetGRIBOverlayFactory()->SetMessage(title);
@@ -2109,7 +2107,7 @@ void GRIBUICtrlBar::OnOpenFile(wxCommandEvent& event) {
 void GRIBUICtrlBar::CreateActiveFileFromNames(const wxArrayString& filenames) {
   if (filenames.GetCount() != 0) {
     m_bGRIBActiveFile = nullptr;
-    m_bGRIBActiveFile = new GRIBFile(filenames, pPlugIn->GetCopyFirstCumRec(),
+    m_bGRIBActiveFile = std::make_shared<GRIBFile>(filenames, pPlugIn->GetCopyFirstCumRec(),
                                      pPlugIn->GetCopyMissWaveRec());
   }
 }
@@ -2450,6 +2448,10 @@ void GRIBUICtrlBar::RefreshTimeZoneDisplay() {
 //          GRIBFile Object Implementation
 //----------------------------------------------------------------------------------------------------------
 unsigned int GRIBFile::ID = 0;
+
+std::size_t GRIBFile::DecodedBytes() const {
+  return m_pGribReader ? m_pGribReader->RetainedBytes() : 0;
+}
 
 GRIBFile::GRIBFile(const wxArrayString& file_names, bool CumRec, bool WaveRec,
                    bool newestFile)
