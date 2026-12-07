@@ -10,6 +10,14 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
+### New in 0.5.6
+
+xGRIB sizes the forecast load budget from available memory, allowing much
+larger forecasts on systems with room for them. On constrained systems it
+uses the measured headroom or a conservative fallback when it cannot
+measure a required limit. If a replacement cannot load, the current
+forecast stays open and routes using it can continue.
+
 ### New in 0.5.4
 
 xGRIB can interpolate forecasts whose latitude rows are stored in different

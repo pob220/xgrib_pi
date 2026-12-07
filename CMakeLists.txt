@@ -73,7 +73,7 @@ set(LONG_DESCRIPTION
 
 set(VERSION_MAJOR "0")
 set(VERSION_MINOR "5")
-set(VERSION_PATCH "4")
+set(VERSION_PATCH "6")
 set(VERSION_TWEAK "0")
 set(VERSION_DATE "07/12/2026") # DD/MM/YYYY format
 set(OCPN_MIN_VERSION "ov511")
@@ -824,7 +824,7 @@ if (NOT OCPN_FLATPAK_CONFIG)
     add_executable(xgrib_reader_integration_tests
       test/XgribReaderIntegrationTests.cpp
       src/GribVectorPolicy.cpp
-      src/GribReader.cpp src/GribRecord.cpp src/GribV1Record.cpp
+      src/GribReader.cpp src/SystemMemory.cpp src/GribRecord.cpp src/GribV1Record.cpp
       src/LambertGrid.cpp
     src/GribV2Record.cpp src/zuFile.cpp)
     target_include_directories(xgrib_reader_integration_tests PRIVATE

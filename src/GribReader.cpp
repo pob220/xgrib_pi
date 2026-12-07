@@ -29,9 +29,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <cstdint>
 #include <wx/intl.h>
 #include "GribDecodeLimits.h"
+#include "SystemMemory.h"
 
 //-------------------------------------------------------------------------------
-GribReader::GribReader() : fileSize(0), retainedBytes(0), resourceLimitExceeded(false), byteBudget(GRIB_MAX_READER_BYTES) {
+GribReader::GribReader()
+    : fileSize(0), retainedBytes(0), resourceLimitExceeded(false) {
   ok = false;
   dewpointDataStatus = NO_DATA_IN_FILE;
 }
@@ -81,7 +83,7 @@ std::uint64_t RecordBytes(std::size_t points) {
 bool GribReader::RequireRecordSpace(const GribRecord& record) {
   std::size_t count;
   if (!grib_decode::gridSize(record.getNi(), record.getNj(), count)) return false;
-  if (retainedBytes + RecordBytes(count) > byteBudget) {
+  if (retainedBytes > byteBudget || RecordBytes(count) > byteBudget - retainedBytes) {
     resourceLimitExceeded = true;
     ok = false;
     loadError = _("GRIB set exceeds the safe memory limit.");
@@ -702,7 +704,10 @@ double GribReader::computeDewPoint(double lon, double lat, time_t now) {
 void GribReader::openFile(const wxString fname) {
   wxArrayString paths;
   paths.Add(fname);
-  OpenFiles(paths, GRIB_MAX_READER_BYTES, false);
+  const auto additional = xgrib::ForecastLoadBudget(
+      xgrib::MeasureForecastMemoryHeadroom(), retainedBytes);
+  OpenFiles(paths, retainedBytes + std::min(additional, SIZE_MAX - retainedBytes),
+            false);
 }
 
 void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
@@ -946,7 +951,7 @@ void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
     resourceLimitExceeded = true;
     ok = false;
     loadError = plannedPeakBytes
-        ? wxString::Format(_("The new GRIB needs approximately %.0f MiB to load, but %.0f MiB remains within xGRIB's forecast limit."),
+        ? wxString::Format(_("The new GRIB needs approximately %.0f MiB to load. xGRIB has budgeted %.0f MiB for this load based on available memory."),
                            plannedPeakBytes / 1048576.0, budget / 1048576.0)
         : _("The new GRIB exceeds the available forecast memory budget.");
   }

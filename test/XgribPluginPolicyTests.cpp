@@ -10,7 +10,7 @@
 #include "XgribPluginPolicy.h"
 #include "GribVectorPolicy.h"
 #include "GribOpenRequest.h"
-#include "GribDecodeLimits.h"
+#include "SystemMemory.h"
 
 namespace {
 
@@ -27,16 +27,24 @@ int main() {
   Expect(initializer.IsOk(), "wxWidgets must initialize for config tests");
 
   constexpr std::uint64_t mib = 1024 * 1024;
-  using grib_decode::ForecastAggregateLimit;
-  Expect(ForecastAggregateLimit(8 * 1024 * mib, false) == 512 * mib,
-         "constrained devices retain the existing aggregate forecast limit");
-  Expect(ForecastAggregateLimit(0, true) == 512 * mib &&
-             ForecastAggregateLimit(244 * mib, true) == 512 * mib,
-         "unknown or low memory grants no extra headroom");
-  Expect(ForecastAggregateLimit(1024 * mib, true) == 640 * mib,
-         "overlapping loads receive a fraction of measured headroom");
-  Expect(ForecastAggregateLimit(42 * 1024 * mib, true) == 1024 * mib,
-         "desktop aggregate limit remains bounded even with ample memory");
+  using xgrib::ForecastLoadBudget;
+  Expect(ForecastLoadBudget({6 * 1024 * mib, 0}, 0, false) == 3072 * mib &&
+             ForecastLoadBudget({6 * 1024 * mib, 0}, 1024 * mib, false) ==
+                 3072 * mib,
+         "roomy desktops load large forecasts without charging retained data twice");
+  Expect(ForecastLoadBudget({244 * mib, 0}, 0, false) == 122 * mib &&
+             ForecastLoadBudget({1, 0}, 0, false) == 0,
+         "measured memory pressure reduces the allowance");
+  Expect(ForecastLoadBudget({6 * 1024 * mib, 640 * mib}, 0, false) ==
+             320 * mib &&
+             ForecastLoadBudget({6 * 1024 * mib, 2560 * mib}, 0, true) ==
+                 1280 * mib,
+         "measured address-space restraints apply on both architectures");
+  Expect(ForecastLoadBudget({}, 252 * mib, false) == 260 * mib &&
+             ForecastLoadBudget({}, 520 * mib, false) == 0 &&
+             ForecastLoadBudget({6 * 1024 * mib, 0}, 252 * mib, true) ==
+                 260 * mib,
+         "an unmeasured required limit uses a conservative shared allowance");
 
   wxStringInputStream emptyConfig("");
   wxFileConfig config(emptyConfig);

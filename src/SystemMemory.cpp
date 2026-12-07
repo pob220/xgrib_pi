@@ -26,6 +26,9 @@
 #elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_host.h>
+#elif defined(__linux__)
+#include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -94,18 +97,37 @@ std::uint64_t LinuxCgroupAvailableBytes() {
   }
   return available;
 }
+
+std::uint64_t LinuxAddressSpaceAvailableBytes() {
+  struct rlimit limit {};
+  if (getrlimit(RLIMIT_AS, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY)
+    return 0;
+  std::ifstream stat("/proc/self/statm");
+  std::uint64_t pages = 0;
+  const auto pageSize = sysconf(_SC_PAGESIZE);
+  if (pageSize <= 0 || !(stat >> pages)) return 0;
+  const auto maximum = static_cast<std::uint64_t>(limit.rlim_cur);
+  const auto bytesPerPage = static_cast<std::uint64_t>(pageSize);
+  if (pages > maximum / bytesPerPage) return 1;
+  return std::max<std::uint64_t>(1, maximum - pages * bytesPerPage);
+}
 #endif
 
 }  // namespace
 
 namespace xgrib {
 
-std::uint64_t AvailablePhysicalMemoryBytes() {
+ForecastMemoryHeadroom MeasureForecastMemoryHeadroom() {
+  ForecastMemoryHeadroom headroom;
 #ifdef _WIN32
   MEMORYSTATUSEX status{};
   status.dwLength = sizeof(status);
-  if (GlobalMemoryStatusEx(&status))
-    return std::max<std::uint64_t>(1, status.ullAvailPhys);
+  if (GlobalMemoryStatusEx(&status)) {
+    // ullAvailPageFile is available commit for the current process.
+    return {std::max<std::uint64_t>(1, std::min(status.ullAvailPhys,
+                                                status.ullAvailPageFile)),
+            std::max<std::uint64_t>(1, status.ullAvailVirtual)};
+  }
 #elif defined(__APPLE__)
   const mach_port_t host = mach_host_self();
   vm_size_t page_size = 0;
@@ -120,22 +142,25 @@ std::uint64_t AvailablePhysicalMemoryBytes() {
     // storage, or add speculative/purgeable pages again to their parent sets.
     const auto pages = static_cast<std::uint64_t>(statistics.free_count) +
         statistics.inactive_count;
-    return std::max<std::uint64_t>(1, pages * page_size);
+    return {std::max<std::uint64_t>(1, pages * page_size), 0};
   }
 #elif defined(__linux__)
   const std::uint64_t physical = LinuxMemAvailableBytes();
   const std::uint64_t cgroup = LinuxCgroupAvailableBytes();
-  if (physical && cgroup) return std::min(physical, cgroup);
-  if (physical) return physical;
-  if (cgroup) return cgroup;
+  headroom.addressBytes = LinuxAddressSpaceAvailableBytes();
+  headroom.physicalBytes = physical && cgroup ? std::min(physical, cgroup)
+                                            : std::max(physical, cgroup);
+  if (headroom.physicalBytes) return headroom;
 #endif
   const wxMemorySize available = wxGetFreeMemory();
 #if wxUSE_LONGLONG
   const wxLongLong_t value = available.GetValue();
-  return value > 0 ? static_cast<std::uint64_t>(value) : 0;
 #else
-  return available > 0 ? static_cast<std::uint64_t>(available) : 0;
+  const auto value = available;
 #endif
+  // wxGetFreeMemory reports -1 for an unavailable measurement.
+  headroom.physicalBytes = value < 0 ? 0 : std::max<std::uint64_t>(1, value);
+  return headroom;
 }
 
 }  // namespace xgrib

@@ -10,12 +10,36 @@
 #ifndef XGRIB_SYSTEM_MEMORY_H
 #define XGRIB_SYSTEM_MEMORY_H
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace xgrib {
 
-/** Available physical RAM, excluding swap. Zero means unavailable. */
-std::uint64_t AvailablePhysicalMemoryBytes();
+/** Headroom before the next load. Zero indicates an unavailable measurement. */
+struct ForecastMemoryHeadroom {
+  std::uint64_t physicalBytes{};
+  std::uint64_t addressBytes{};
+};
+
+ForecastMemoryHeadroom MeasureForecastMemoryHeadroom();
+
+// Leave half of the measured headroom to OpenCPN, concurrent routes and other
+// applications. The OS measurement already accounts for resident forecasts.
+// Retained forecasts count explicitly only against the fallback aggregate
+// allowance used when a necessary measurement is unavailable.
+constexpr std::size_t ForecastLoadBudget(
+    ForecastMemoryHeadroom headroom, std::uint64_t retainedBytes,
+    bool narrowAddressSpace = sizeof(void*) < 8) {
+  constexpr std::uint64_t fallback = 512ull * 1024 * 1024;
+  auto budget = headroom.physicalBytes ? headroom.physicalBytes / 2 : fallback;
+  if (!headroom.physicalBytes || (narrowAddressSpace && !headroom.addressBytes))
+    budget = std::min(budget, fallback - std::min(retainedBytes, fallback));
+  if (headroom.addressBytes) budget = std::min(budget, headroom.addressBytes / 2);
+  return static_cast<std::size_t>(
+      std::min<std::uint64_t>(budget, std::numeric_limits<std::size_t>::max()));
+}
 
 }  // namespace xgrib
 
