@@ -10,6 +10,13 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
+### New in 0.5.7
+
+Lambert forecasts keep their preferred grid spacing when it fits the available
+forecast memory. If that grid cannot fit, xGRIB tries the next coarser spacing
+and reports the selected spacing and the reason in Forecast Details and
+compatible Weather Routing reports.
+
 ### New in 0.5.6
 
 xGRIB sizes the forecast load budget from available memory, allowing much

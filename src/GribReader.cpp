@@ -838,6 +838,7 @@ void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
     // which already opened under the old policy. This is a tier preference;
     // a forecast may exceed it if the system can hold the coarser grid.
     constexpr std::uint64_t preferredConversionPeak = 512ull * 1024 * 1024;
+    std::optional<double> preferredTier;
     std::optional<double> selectedTier;
     std::uint64_t selectedPeak = 0;
     for (const auto tier : {0.03, 0.06, 0.12}) {
@@ -871,7 +872,10 @@ void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
       peak = std::max(peak, stored + maps + meta);
       selectedTier = tier;
       selectedPeak = peak;
-      if (!needsResampling || peak - retainedBytes <= preferredConversionPeak)
+      if (!needsResampling) break;
+      if (peak - retainedBytes > preferredConversionPeak) continue;
+      if (!preferredTier) preferredTier = tier;
+      if (peak <= budget)
         break;
     }
     plannedPeakBytes = static_cast<std::size_t>(
@@ -953,6 +957,10 @@ void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
       openedFiles.Add(source.name);
     }
     for (auto& grid : grids) grid.mapping.reset();
+    if (preferredTier && preferredTier != selectedTier && !gridDetails.empty())
+      appendDetails(gridDetails, wxString::Format(
+          _("Available forecast memory required a coarser grid than the preferred %.2f degree spacing."),
+          *preferredTier));
     ok = getTotalNumberOfGribRecords() != 0;
     if (skippedLambert)
       loadWarning = _("Some Lambert GRIB fields could not be converted. They may use an unsupported grid or have missing or ambiguous vector components.");

@@ -137,22 +137,78 @@ void TestMixedLatitudeScan(const wxString& path) {
 }
 
 void TestLambert(const wxString& path, bool multiTime) {
-  constexpr std::size_t budget = 512 * 1024 * 1024;
+  constexpr std::size_t mib = 1024 * 1024;
+  constexpr std::size_t budget = 512 * mib;
   wxArrayString files;
   files.Add(path);
+  const auto checkGrid = [&](GribReader& reader, double expectedStep,
+                             double expectedU, double expectedV, bool coarsened) {
+    Expect(reader.isOk(), reader.LoadError().utf8_str());
+    Expect(reader.getNumberOfDates() == (multiTime ? 48 : 1), "complete HRRR times");
+    Expect(reader.getTotalNumberOfGribRecords() == (multiTime ? 192 : 2),
+           "complete HRRR fields");
+    constexpr time_t firstTime = 1796605200;  // 2026-12-07 01:00 UTC
+    time_t expectedTime = firstTime;
+    for (const auto date : reader.getListDates()) {
+      Expect(date == expectedTime, "expected HRRR valid time");
+      expectedTime += 3600;
+      const auto* u = reader.getGribRecord(GRB_WIND_VX, LV_ABOV_GND, 10, date);
+      const auto* v = reader.getGribRecord(GRB_WIND_VY, LV_ABOV_GND, 10, date);
+      Expect(u && v, "paired wind at every forecast time");
+      Expect(std::abs(u->getDi() - expectedStep) < 1e-9 &&
+                 std::abs(u->getDj() - expectedStep) < 1e-9 &&
+                 u->getDi() == v->getDi() && u->getDj() == v->getDj(), "selected spacing tier");
+      const double east = u->getInterpolatedValue(-71, 41);
+      const double north = v->getInterpolatedValue(-71, 41);
+      Expect(std::isfinite(east) && east != GRIB_NOTDEF &&
+                 std::isfinite(north) && north != GRIB_NOTDEF, "wind at 41 N 71 W");
+      if (date == firstTime)
+        Expect(std::abs(east - expectedU) < 0.01 && std::abs(north - expectedV) < 0.01,
+               "expected earth-relative wind at the selected spacing");
+      Expect(u->getInterpolatedValue(-128, 24) == GRIB_NOTDEF &&
+                 v->getInterpolatedValue(-128, 24) == GRIB_NOTDEF, "outside-footprint wind mask");
+      if (multiTime) {
+        const auto* gust = reader.getGribRecord(GRB_WIND_GUST, LV_GND_SURF, 0, date);
+        const auto* pressure = reader.getGribRecord(GRB_PRESSURE, LV_MSL, 0, date);
+        Expect(gust && gust->getInterpolatedValue(-71, 41) > 0, "gust at every forecast time");
+        Expect(pressure && pressure->getInterpolatedValue(-71, 41) > 90000,
+               "mean sea-level pressure at every forecast time");
+      }
+    }
+    Expect(reader.GridDetails().Contains("resampled") &&
+               reader.GridDetails().Contains("required a coarser grid") == coarsened,
+           "grid details disclose when available memory forced coarsening");
+    std::cout << "verified " << reader.getNumberOfDates() << " times and "
+              << reader.getTotalNumberOfGribRecords() << " fields at " << expectedStep
+              << " degrees, first wind U=" << expectedU << " V=" << expectedV << '\n';
+  };
+  if (multiTime) {
+    GribReader reader;
+    reader.OpenFiles(files, budget, false);
+    checkGrid(reader, 0.12, -5.7588, 6.12776, false);
+  } else {
+    struct BudgetCase { std::size_t allowance; double step, u, v; };
+    for (const auto& test : {BudgetCase{197, 0.03, -5.91746, 6.28146},
+                            BudgetCase{120, 0.06, -5.91677, 6.22243},
+                            BudgetCase{80, 0.12, -5.7588, 6.12776}}) {
+      GribReader reader;
+      reader.OpenFiles(files, test.allowance * mib, false);
+      checkGrid(reader, test.step, test.u, test.v, test.step > 0.03);
+      Expect(reader.PlannedPeakBytes() <= test.allowance * mib, "peak within load budget");
+    }
+    GribReader reader;
+    reader.OpenFiles(files, 58 * mib, false);
+    Expect(!reader.isOk() && reader.isResourceLimitExceeded() &&
+               reader.getTotalNumberOfGribRecords() == 0, "reject when the coarsest grid cannot fit");
+  }
   GribReader reader;
   // Extra load headroom must not select a finer grid for the same forecast.
   reader.OpenFiles(files, 3 * budget, false);
-  Expect(reader.isOk(), reader.LoadError().utf8_str());
-  Expect(reader.getNumberOfDates() == (multiTime ? 48 : 1), "complete HRRR times");
-  Expect(reader.getTotalNumberOfGribRecords() == (multiTime ? 192 : 2),
-         "complete HRRR fields");
+  if (multiTime) checkGrid(reader, 0.12, -5.7588, 6.12776, false);
+  else checkGrid(reader, 0.03, -5.91746, 6.28146, false);
   Expect(reader.PlannedPeakBytes() <= budget, "peak within budget");
   auto* u = reader.getFirstGribRecord(GRB_WIND_VX, LV_ABOV_GND, 10);
   auto* v = reader.getFirstGribRecord(GRB_WIND_VY, LV_ABOV_GND, 10);
-  Expect(u && v, "a paired wind forecast");
-  const double expectedStep = multiTime ? 0.12 : 0.03;
-  Expect(std::abs(u->getDi() - expectedStep) < 1e-9, "selected spacing tier");
   std::cout << "dates=" << reader.getNumberOfDates()
             << " records=" << reader.getTotalNumberOfGribRecords()
             << " retained_bytes=" << reader.RetainedBytes()
@@ -167,20 +223,7 @@ void TestLambert(const wxString& path, bool multiTime) {
   };
   const auto original = wind(-71, 41);
   std::cout << "viewer U=" << original.first << " V=" << original.second << '\n';
-  Expect(std::isfinite(original.first) && std::isfinite(original.second) &&
-             original.first != GRIB_NOTDEF && original.second != GRIB_NOTDEF,
-         "wind at 41 N 71 W");
-  Expect(wind(-128, 24) == std::pair(double(GRIB_NOTDEF), double(GRIB_NOTDEF)),
-         "both components missing outside projected footprint within output rectangle");
-
   if (multiTime) {
-    for (const auto date : reader.getListDates()) {
-      Expect(reader.getGribRecord(GRB_WIND_GUST, LV_GND_SURF, 0, date),
-             "gust at every forecast time");
-      const auto* pressure = reader.getGribRecord(GRB_PRESSURE, LV_MSL, 0, date);
-      Expect(pressure && pressure->getInterpolatedValue(-71, 41) > 90000,
-             "mean sea-level pressure at every forecast time");
-    }
     // The original is still owned and sampled while a second full replacement
     // is planned against only the remainder of the shared memory budget.
     GribReader candidate;
