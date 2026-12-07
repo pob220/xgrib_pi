@@ -138,7 +138,11 @@ void TestMixedLatitudeScan(const wxString& path) {
 
 void TestLambert(const wxString& path, bool multiTime) {
   constexpr std::size_t budget = 512 * 1024 * 1024;
-  GribReader reader(path);
+  wxArrayString files;
+  files.Add(path);
+  GribReader reader;
+  // Extra load headroom must not select a finer grid for the same forecast.
+  reader.OpenFiles(files, 3 * budget, false);
   Expect(reader.isOk(), reader.LoadError().utf8_str());
   Expect(reader.getNumberOfDates() == (multiTime ? 48 : 1), "complete HRRR times");
   Expect(reader.getTotalNumberOfGribRecords() == (multiTime ? 192 : 2),
@@ -180,11 +184,11 @@ void TestLambert(const wxString& path, bool multiTime) {
     // The original is still owned and sampled while a second full replacement
     // is planned against only the remainder of the shared memory budget.
     GribReader candidate;
-    wxArrayString files;
-    files.Add(path);
     candidate.OpenFiles(files, budget - reader.RetainedBytes(), false);
     Expect(!candidate.isOk() && candidate.isResourceLimitExceeded(),
            "full replacement rejected while a forecast is retained");
+    Expect(candidate.PlannedPeakBytes() == reader.PlannedPeakBytes(),
+           "the same Lambert plan also applies with insufficient headroom");
     Expect(candidate.getTotalNumberOfGribRecords() == 0, "replacement rejected before values decoded");
     Expect(wind(-71, 41) == original && reader.getNumberOfDates() == 48,
            "original forecast remains complete and readable");
