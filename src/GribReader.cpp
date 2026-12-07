@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <memory>
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <wx/intl.h>
 #include "GribDecodeLimits.h"
 #include "SystemMemory.h"
@@ -831,7 +832,14 @@ void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
     std::vector<bool> used(grids.size());
     for (const auto& f : fields)
       if (f.projected && f.keep) used[f.grid] = true;
-    bool fits = false;
+    const bool needsResampling = std::any_of(used.begin(), used.end(),
+                                             [](bool value) { return value; });
+    // Preserve the established display resolution for Lambert forecasts
+    // which already opened under the old policy. This is a tier preference;
+    // a forecast may exceed it if the system can hold the coarser grid.
+    constexpr std::uint64_t preferredConversionPeak = 512ull * 1024 * 1024;
+    std::optional<double> selectedTier;
+    std::size_t selectedPeak = 0;
     for (const auto tier : {0.03, 0.06, 0.12}) {
       std::uint64_t maps = 0, meta = inventoryBytes + kScratchAllowance;
       bool valid = true;
@@ -862,9 +870,17 @@ void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
       }
       peak = std::max(peak, stored + maps + meta);
       plannedPeakBytes = static_cast<std::size_t>(std::min<std::uint64_t>(peak, SIZE_MAX));
-      if (peak <= budget) { fits = true; break; }
+      if (peak <= budget) {
+        selectedTier = tier;
+        selectedPeak = plannedPeakBytes;
+        if (peak <= preferredConversionPeak) break;
+      }
+      if (!needsResampling) break;
     }
-    if (!fits) throw grib_decode::BudgetExceeded{};
+    if (!selectedTier) throw grib_decode::BudgetExceeded{};
+    plannedPeakBytes = selectedPeak;
+    for (std::size_t i = 0; i < grids.size(); ++i)
+      if (used[i]) grids[i].target = grids[i].projection.TargetGrid(*selectedTier);
 
     std::vector<std::unique_ptr<GribRecord>> pending(fields.size());
     std::size_t index = 0;
