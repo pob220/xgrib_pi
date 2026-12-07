@@ -10,6 +10,15 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
+### New in 0.5.3
+
+xGRIB reads supported Lambert conformal GRIB2 forecasts, including NOAA HRRR.
+It converts the wind to east and north components and resamples the forecast
+for chart display and Weather Routing. Forecast details shows the actual
+latitude/longitude spacing alongside the source grid spacing. If a new
+forecast exceeds the memory available for loading, the current forecast stays
+open and any route already using it can continue.
+
 ### New in 0.5.1
 
 The Windows generator decodes CCSDS-compressed forecasts such as ECMWF Open

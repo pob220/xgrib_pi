@@ -84,10 +84,96 @@ double NormalizeLongitude(double value) {
   return normalized - 180.0;
 }
 
+void TestLambert(const wxString& path, bool multiTime) {
+  constexpr std::size_t budget = 512 * 1024 * 1024;
+  GribReader reader(path);
+  Expect(reader.isOk(), reader.LoadError().utf8_str());
+  Expect(reader.getNumberOfDates() == (multiTime ? 48 : 1), "complete HRRR times");
+  Expect(reader.getTotalNumberOfGribRecords() == (multiTime ? 192 : 2),
+         "complete HRRR fields");
+  Expect(reader.PlannedPeakBytes() <= budget, "peak within budget");
+  auto* u = reader.getFirstGribRecord(GRB_WIND_VX, LV_ABOV_GND, 10);
+  auto* v = reader.getFirstGribRecord(GRB_WIND_VY, LV_ABOV_GND, 10);
+  Expect(u && v, "a paired wind forecast");
+  const double expectedStep = multiTime ? 0.12 : 0.03;
+  Expect(std::abs(u->getDi() - expectedStep) < 1e-9, "selected spacing tier");
+  std::cout << "dates=" << reader.getNumberOfDates()
+            << " records=" << reader.getTotalNumberOfGribRecords()
+            << " retained_bytes=" << reader.RetainedBytes()
+            << " planned_peak_bytes=" << reader.PlannedPeakBytes()
+            << " grid=" << u->getNi() << 'x' << u->getNj()
+            << " west=" << u->getLonMin() << " south=" << u->getLatMin()
+            << " spacing=" << u->getDi() << '\n';
+
+  const auto wind = [&](double lon, double lat) {
+    return std::pair(u->getInterpolatedValue(lon, lat),
+                     v->getInterpolatedValue(lon, lat));
+  };
+  const auto original = wind(-71, 41);
+  std::cout << "viewer U=" << original.first << " V=" << original.second << '\n';
+  Expect(std::isfinite(original.first) && std::isfinite(original.second) &&
+             original.first != GRIB_NOTDEF && original.second != GRIB_NOTDEF,
+         "wind at 41 N 71 W");
+  Expect(wind(-128, 24) == std::pair(double(GRIB_NOTDEF), double(GRIB_NOTDEF)),
+         "both components missing outside projected footprint within output rectangle");
+
+  if (multiTime) {
+    for (const auto date : reader.getListDates()) {
+      Expect(reader.getGribRecord(GRB_WIND_GUST, LV_GND_SURF, 0, date),
+             "gust at every forecast time");
+      const auto* pressure = reader.getGribRecord(GRB_PRESSURE, LV_MSL, 0, date);
+      Expect(pressure && pressure->getInterpolatedValue(-71, 41) > 90000,
+             "mean sea-level pressure at every forecast time");
+    }
+    // The original is still owned and sampled while a second full replacement
+    // is planned against only the remainder of the shared memory budget.
+    GribReader candidate;
+    wxArrayString files;
+    files.Add(path);
+    candidate.OpenFiles(files, budget - reader.RetainedBytes(), false);
+    Expect(!candidate.isOk() && candidate.isResourceLimitExceeded(),
+           "full replacement rejected while a forecast is retained");
+    Expect(candidate.getTotalNumberOfGribRecords() == 0, "replacement rejected before values decoded");
+    Expect(wind(-71, 41) == original && reader.getNumberOfDates() == 48,
+           "original forecast remains complete and readable");
+    std::cout << candidate.LoadError().utf8_str() << '\n';
+  } else {
+    // Put the requested point exactly on a destination node. The normal
+    // reader uses a zero-aligned grid for the same 0.03 degree tier.
+    const auto filename = path.utf8_str();
+    auto input = std::unique_ptr<ZUFILE, decltype(&zu_close)>(
+        zu_open(filename.data(), "rb"), &zu_close);
+    GribV2Record east(input.get(), 1), north(input.get(), 2);
+    LambertProjection projection(east.ProjectionGrid());
+    LambertMapping mapping(projection, RegularGrid{-72.02, 39.98, 0.03, 69, 69});
+    Expect(mapping.Convert(east, &north), "reference grid conversion");
+    // Compare a narrow slice across the edge independently traced with GDAL.
+    const auto nativePath = path.utf8_str();
+    auto edgeInput = std::unique_ptr<ZUFILE, decltype(&zu_close)>(
+        zu_open(nativePath.data(), "rb"), &zu_close);
+    GribV2Record edgeU(edgeInput.get(), 1), edgeV(edgeInput.get(), 2);
+    LambertMapping edge(projection, RegularGrid{-64.78, 39.98, 0.03, 50, 69});
+    Expect(edge.Convert(edgeU, &edgeV), "coastal edge conversion");
+    Expect(edgeU.isDefined(2, 34) && edgeV.isDefined(2, 34),
+           "both components valid at 41 N 64.72 W just inside footprint");
+    Expect(!edgeU.isDefined(3, 34) && !edgeV.isDefined(3, 34),
+           "both components missing at 41 N 64.69 W just outside footprint");
+    const double e = east.getValue(34, 34), n = north.getValue(34, 34);
+    std::cout << "node U=" << e << " V=" << n << '\n';
+    Expect(std::abs(e - (-5.91333)) < 0.01 && std::abs(n - 6.28445) < 0.01,
+           "both components agree with wgrib2 bilinear earth-relative reference");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   JasperRuntime jasper;
+  if (argc == 3 && (std::string(argv[2]) == "--lambert" ||
+                    std::string(argv[2]) == "--lambert-48")) {
+    TestLambert(wxString::FromUTF8(argv[1]), std::string(argv[2]) == "--lambert-48");
+    return 0;
+  }
   Expect(GribV2DataTypeForParameter(10, 0, 3) == GRB_HTSGW,
          "GRIB2 significant wave height should be recognized");
   Expect(GribV2DataTypeForParameter(10, 0, 10) == GRB_WVDIR,

@@ -41,6 +41,8 @@
 #ifndef WX_PRECOMP
 #include "wx/wx.h"
 #include <wx/glcanvas.h>
+#include <memory>
+#include <vector>
 #endif  // precompiled headers
 
 #include "version.h"
@@ -84,6 +86,8 @@ enum SettingsDisplay {
   PARTICLES
 };
 
+class GRIBFile;
+
 class grib_pi : public opencpn_plugin_117 {
 public:
   grib_pi(void *ppimgr);
@@ -116,6 +120,9 @@ public:
                                   int canvasIndex);
   void SendTimelineMessage(wxDateTime time);
   void SetDefaults(void);
+  std::size_t AvailableForecastBytes();
+  void TrackForecast(const std::shared_ptr<GRIBFile>& forecast);
+  wxString ForecastGridDetails() const;
   int GetToolBarToolCount(void);
   void ShowPreferencesDialog(wxWindow *parent);
   void OnToolbarToolCallback(int id);
@@ -190,6 +197,7 @@ private:
   wxWindow *m_parent_window;
 
   GRIBUICtrlBar *m_pGribCtrlBar;
+  std::vector<std::weak_ptr<GRIBFile>> m_forecasts;
 
   int m_display_width, m_display_height;
   int m_leftclick_tool_id;

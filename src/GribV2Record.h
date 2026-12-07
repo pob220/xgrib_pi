@@ -33,6 +33,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "zuFile.h"
 #include "GribRecord.h"
+#include "LambertGrid.h"
+#include <string>
 
 class GRIBMessage;
 
@@ -42,7 +44,9 @@ zuchar GribV2DataTypeForParameter(int productDiscipline, int dataCat,
 //----------------------------------------------
 class GribV2Record : public GribRecord {
 public:
-  GribV2Record(ZUFILE* file, int id_);
+  static constexpr std::size_t GRIB_V2_UNLIMITED = static_cast<std::size_t>(-1);
+  GribV2Record(ZUFILE* file, int id_, bool metadataOnly = false,
+               std::size_t budget = GRIB_V2_UNLIMITED);
   GribV2Record(const GribRecord& rec);
   GribV2Record(const GribV2Record& rec);
   GribV2Record& operator=(const GribV2Record& rec);
@@ -54,11 +58,26 @@ public:
   // return a new record for next data set
   GribV2Record* GribV2NextDataSet(ZUFILE* file, int id_);
   bool hasMoreDataSet() const;
+  std::unique_ptr<GribV2Record> TakeContinuation(int nextId);
+  void ReadNextDataSet(ZUFILE* file, std::size_t budget);
+
+  bool IsLambert() const { return lambert.nx != 0; }
+  const LambertGrid& ProjectionGrid() const { return lambert; }
+  bool GridRelative() const { return gridRelative; }
+  const std::string& ProductIdentity() const { return productIdentity; }
+  std::size_t DecodeScratch() const { return decodeScratch; }
+  void SetRegularGrid(const RegularGrid& grid, std::unique_ptr<double[]> values);
 
 private:
   zuint periodSeconds(zuchar unit, zuint P1, zuint P2, zuchar range);
   void readDataSet(ZUFILE* file);
   class GRIBMessage* grib_msg;
+  LambertGrid lambert;
+  std::string productIdentity;
+  std::size_t decodeScratch{};
+  std::size_t availableBytes{GRIB_V2_UNLIMITED};
+  bool metadataOnly{};
+  bool gridRelative{};
 
   //-----------------------------------------
   void translateDataType();  // adapte les codes des différents centres météo

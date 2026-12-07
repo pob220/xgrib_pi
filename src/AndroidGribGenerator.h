@@ -11,7 +11,7 @@ void AndroidFitDialog(wxWindow* parent, wxDialog& dialog);
 
 class AndroidGribGeneratorDialog : public wxDialog {
  public:
-  using GribReadyCallback = std::function<void(const wxString&)>;
+  using GribReadyCallback = std::function<bool(const wxString&)>;
   AndroidGribGeneratorDialog(wxWindow* parent, GribReadyCallback ready,
                              const wxString& worldModelCache);
   ~AndroidGribGeneratorDialog() override;

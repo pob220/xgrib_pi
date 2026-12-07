@@ -224,7 +224,7 @@ public:
   GribTimelineRecordSet *GetTimeLineRecordSet(wxDateTime time);
   void StopPlayBack();
   void TimelineChanged();
-  void CreateActiveFileFromNames(const wxArrayString &filenames);
+  bool OpenForecast(const wxArrayString& names, bool newestFile = false);
   void PopulateComboDataList();
   /**
    * Persist control-bar state while the OpenCPN configuration object is known
@@ -265,8 +265,8 @@ public:
     return id > wxID_ANY && id < (int)GribOverlaySettings::GEO_ALTITUDE;
   }
   void SetScaledBitmap(double factor);
-  void OpenFileFromJSON(wxString json);
-  void OpenGeneratedGrib(const wxString &path);
+  bool OpenFileFromJSON(wxString json);
+  bool OpenGeneratedGrib(const wxString &path);
   void ShowEnvironmentalGenerator();
 
   //
@@ -376,6 +376,8 @@ private:
   }
   void OnAltitude(wxCommandEvent &event);
   void OnOpenFile(wxCommandEvent &event);
+  void OnForecastDetails(wxCommandEvent& event);
+  wxButton* m_forecastDetailsButton{};
   /** Callback invoked when user clicks download/request forecast data. */
   void OnRequestForecastData(wxCommandEvent &event);
   void OnEnvironmentalGrib(wxCommandEvent &event);
@@ -481,7 +483,7 @@ public:
    *                  When false (default), combine all records from all files.
    */
   GRIBFile(const wxArrayString &file_names, bool CumRec, bool WaveRec,
-           bool newestFile = false);
+           bool newestFile, std::size_t budget);
   ~GRIBFile();
 
   /**
@@ -490,6 +492,9 @@ public:
    */
   bool IsOK(void) { return m_bOK; }
   std::size_t DecodedBytes() const;
+  wxString GridDetails() const;
+  wxString LoadWarning() const;
+  std::size_t PlannedPeakBytes() const;
   /**
    * Gets the list of source filenames being used.
    * When newestFile=true, will contain only the newest file.
@@ -531,7 +536,7 @@ private:
   bool m_bOK;                    //!< Whether file loading succeeded
   wxString m_last_message;       //!< Error message if loading failed
   wxArrayString m_FileNames;     //!< Source GRIB filenames
-  GribReader *m_pGribReader;     //!< Parser for GRIB file format
+  std::unique_ptr<GribReader> m_pGribReader;     //!< Parser for GRIB file format
   time_t m_pRefDateTime;         //!< Reference time of the model run
 
   /** An array of GribRecordSets found in this GRIB file. */

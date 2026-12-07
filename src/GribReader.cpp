@@ -25,10 +25,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "GribV2Record.h"
 #include <cassert>
 #include <memory>
+#include <algorithm>
+#include <cstdint>
+#include <wx/intl.h>
 #include "GribDecodeLimits.h"
 
 //-------------------------------------------------------------------------------
-GribReader::GribReader() : file(nullptr), fileSize(0), retainedBytes(0), resourceLimitExceeded(false) {
+GribReader::GribReader() : fileSize(0), retainedBytes(0), resourceLimitExceeded(false), byteBudget(GRIB_MAX_READER_BYTES) {
   ok = false;
   dewpointDataStatus = NO_DATA_IN_FILE;
 }
@@ -45,10 +48,6 @@ GribReader::GribReader(const wxString fname) : GribReader() {
 //-------------------------------------------------------------------------------
 GribReader::~GribReader() {
   clean_all_vectors();
-  if (file != nullptr) {
-    zu_close(file);
-    file = nullptr;
-  }
 }
 
 //-------------------------------------------------------------------------------
@@ -72,22 +71,32 @@ void GribReader::clean_vector(std::vector<GribRecord*>& ls) {
   ls.clear();
 }
 
+namespace {
+std::uint64_t RecordBytes(std::size_t points) {
+  return std::uint64_t(points) * sizeof(double) + (points + 7) / 8 +
+         sizeof(GribV2Record) + 512;
+}
+}
+
+bool GribReader::RequireRecordSpace(const GribRecord& record) {
+  std::size_t count;
+  if (!grib_decode::gridSize(record.getNi(), record.getNj(), count)) return false;
+  if (retainedBytes + RecordBytes(count) > byteBudget) {
+    resourceLimitExceeded = true;
+    ok = false;
+    loadError = _("GRIB set exceeds the safe memory limit.");
+    return false;
+  }
+  return true;
+}
+
 //---------------------------------------------------------------------------------
 bool GribReader::storeRecordInMap(GribRecord* rec) {
   // Takes ownership even if allocation of a key, list or map node fails.
   std::unique_ptr<GribRecord> owner(rec);
   if (!rec) return false;
-  // Conservative metadata allowance also bounds files containing millions of
-  // tiny constant fields. This is a retained-record budget, not a RAM probe.
-  std::size_t count;
-  if (!grib_decode::gridSize(rec->getNi(), rec->getNj(), count)) return false;
-  const std::uint64_t bytes = std::uint64_t(count) * sizeof(double) +
-      (count + 7) / 8 + sizeof(GribV2Record) + 512;
-  if (bytes > GRIB_MAX_READER_BYTES || retainedBytes > GRIB_MAX_READER_BYTES - bytes) {
-    resourceLimitExceeded = true;
-    ok = false;
-    return false;
-  }
+  if (!RequireRecordSpace(*rec)) return false;
+  const auto bytes = RecordBytes(std::size_t(rec->getNi()) * rec->getNj());
   const std::string key = rec->getKey();
   auto it = mapGribRecords.find(key);
   if (it == mapGribRecords.end()) {
@@ -124,223 +133,152 @@ static bool RecordIsCurrent(GribRecord* rec) {
          rec->getDataType() == GRB_CUR_SPEED;
 }
 
-void GribReader::readAllGribRecords() {
-  //--------------------------------------------------------
-  // Lecture de l'ensemble des GribRecord du fichier
-  // et stockage dans les listes appropriées.
-  //--------------------------------------------------------
-  GribRecord* rec = nullptr;
-  std::unique_ptr<GribRecord> pending;
-  int id = 0;
-  time_t firstdate = -1;
-  bool b_EOF;
-  bool is_v2 = false;
+namespace {
+bool KeepRecord(GribRecord* rec) {
+  if (!rec->isDataKnown()) return false;
+  const auto type = rec->getDataType();
+  const auto level = rec->getLevelType();
+  const auto value = rec->getLevelValue();
+  const bool surface = level == LV_GND_SURF && value == 0;
+  const bool isobaric = level == LV_ISOBARIC &&
+      (value == 850 || value == 700 || value == 500 || value == 300);
+  if (RecordIsWind(rec))
+    return level == LV_GND_SURF || (level == LV_ABOV_GND && value == 10) || isobaric;
+  if (RecordIsCurrent(rec)) return true;
+  if (RecordIsGust(rec)) return surface;
+  switch (type) {
+    case GRB_PRESSURE: return surface || (level == LV_MSL && value == 0);
+    case GRB_TEMP:
+    case GRB_HUMID_REL: return isobaric || (level == LV_ABOV_GND && value == 2);
+    case GRB_GEOPOT_HGT: return isobaric;
+    case GRB_CLOUD_TOT:
+    case GRB_COMP_REFL: return level == LV_ATMOS_ALL && value == 0;
+    case GRB_PRECIP_TOT:
+    case GRB_PRECIP_RATE:
+    case GRB_WTMP:
+    case GRB_CAPE: return surface;
+    case GRB_HTSGW:
+    case GRB_PER:
+    case GRB_DIR:
+    case GRB_WVHGT:
+    case GRB_WVPER:
+    case GRB_WVDIR:
+    case GRB_CRAIN: return true;
+  }
+  return false;
+}
 
-  do {
-    id++;
-    // use the previously seen record type first
-    // a miss with compressed file is really slow as
-    // seek may mean re reading and decompressing the
-    // file from the start
+// A parser continuation owns the encoded message separately from grids that
+// are waiting for their second vector component or have already been stored.
+class RecordStream {
+public:
+  explicit RecordStream(ZUFILE* input) : file(input) {}
 
-    if (is_v2 == false) {
-      pending.reset(new GribV1Record(file, id));
-      rec = pending.get();
-      if (rec->isOk() == false) {
-        pending.reset(new GribV2Record(file, id));
-        rec = pending.get();
-        is_v2 = rec->isOk();
-      }
-    } else {
-      GribV2Record* rec2 = dynamic_cast<GribV2Record*>(rec);
-      if (rec2 && rec2->hasMoreDataSet()) {
-        GribRecord* next = rec2->GribV2NextDataSet(file, id);
-        pending.reset(next);
-        rec = pending.get();
-      } else {
-        pending.reset(new GribV2Record(file, id));
-        rec = pending.get();
-      }
-
-      is_v2 = rec->isOk();
-      if (rec->isOk() == false) {
-        pending.reset(new GribV1Record(file, id));
-      rec = pending.get();
-      }
+  std::unique_ptr<GribRecord> Next(bool inventory, std::size_t budget) {
+    if (continuation) {
+      auto record = std::move(continuation);
+      record->ReadNextDataSet(file, budget);
+      continuation = record->TakeContinuation(++id);
+      return record;
     }
-    if (rec->isOk() == false) {
-      break;
+    const long position = zu_tell(file);
+    // A backward seek in bzip2 restarts decompression from byte zero.
+    // Keep the stream sequential and try the last successful edition first.
+    if (file->type != ZU_COMPRESS_NONE) return NextCompressed(inventory, budget);
+    unsigned char header[8];
+    const int count = zu_read(file, header, sizeof header);
+    if (count == 0) { finished = true; return {}; }
+    if (count < 0 || zu_seek(file, position, SEEK_SET) != 0) return {};
+    if (count < 8 && count > 0 && std::all_of(header, header + count, [](auto byte) { return byte == 0; })) {
+      finished = true;
+      return {};
     }
-    b_EOF = rec->isEof();
-
-    if (!rec->isDataKnown()) {
-      GribV2Record* rec2 = dynamic_cast<GribV2Record*>(rec);
-      if (rec2 == nullptr || !rec2->hasMoreDataSet()) {
-        pending.reset();
-        rec = nullptr;
-      } else {  // must delete it in the next iteration
-        // pending retains ownership until the next dataset transfers state.
-      }
-      continue;
+    bool secondEdition = previousV2;
+    if (count == 8 && !memcmp(header, "GRIB", 4)) secondEdition = header[7] == 2;
+    if (!secondEdition) {
+      auto record = std::make_unique<GribV1Record>(file, id, inventory);
+      if (record->isOk()) { previousV2 = false; return record; }
     }
-    ok = true;  // au moins 1 record ok
-
-    if (firstdate == -1) firstdate = rec->getRecordCurrentDate();
-
-    if ((rec->getDataType() == GRB_PRESSURE && rec->getLevelValue() == 0 &&
-         (rec->getLevelType() == LV_MSL ||
-          rec->getLevelType() == LV_GND_SURF)) ||
-        (RecordIsWind(rec) && rec->getLevelType() == LV_ABOV_GND &&
-         rec->getLevelValue() == 10) ||
-        (RecordIsWind(rec) &&
-         rec->getLevelType() == LV_ISOBARIC  // wind at x hpa
-         && (rec->getLevelValue() == 850 || rec->getLevelValue() == 700 ||
-             rec->getLevelValue() == 500 || rec->getLevelValue() == 300)))
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if ((RecordIsGust(rec) && rec->getLevelType() == LV_GND_SURF &&
-              rec->getLevelValue() == 0))
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (RecordIsWind(rec) && rec->getLevelType() == LV_GND_SURF)
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_TEMP  // Air temperature at 2m
-             && rec->getLevelType() == LV_ABOV_GND && rec->getLevelValue() == 2)
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_TEMP  // Air temperature at x hpa
-             && rec->getLevelType() == LV_ISOBARIC &&
-             (rec->getLevelValue() == 850 || rec->getLevelValue() == 700 ||
-              rec->getLevelValue() == 500 || rec->getLevelValue() == 300))
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_HUMID_REL &&
-             rec->getLevelType() == LV_ABOV_GND &&
-             rec->getLevelValue() == 2)
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_PRECIP_TOT  // total rainfall
-             && rec->getLevelType() == LV_GND_SURF && rec->getLevelValue() == 0)
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_PRECIP_RATE &&
-             rec->getLevelType() == LV_GND_SURF && rec->getLevelValue() == 0)
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if ((rec->getDataType() == GRB_CLOUD_TOT  // cloud cover
-              || rec->getDataType() == GRB_COMP_REFL) &&
-             rec->getLevelType() == LV_ATMOS_ALL && rec->getLevelValue() == 0)
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-    else if (rec->getDataType() == GRB_HTSGW)  // Significant Wave Height
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() ==
-             GRB_PER)  // Combined Wind Waves and Swell period
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() ==
-             GRB_DIR)  // Combined Wind Waves and Swell Direction
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_WVHGT)  // Wind Wave Height
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_WVPER)  // Wind Waves period
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_WVDIR)  // Wind Waves Direction
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_CRAIN)  // Catagorical Rain  1/0
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if ((rec->getDataType() == GRB_WTMP) &&
-             (rec->getLevelType() == LV_GND_SURF) &&
-             (rec->getLevelValue() == 0))
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }  // rtofs Water Temp + translated gfs Water Temp
-
-    else if (RecordIsCurrent(rec))  // rtofs model sea current current
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if (rec->getDataType() == GRB_CAPE &&
-             rec->getLevelType() == LV_GND_SURF &&
-             rec->getLevelValue() == 0)  // Potential energy
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if ((rec->getDataType() == GRB_GEOPOT_HGT &&
-              rec->getLevelType() ==
-                  LV_ISOBARIC)  // geopotentiel geight at x hpa
-             && (rec->getLevelValue() == 850 || rec->getLevelValue() == 700 ||
-                 rec->getLevelValue() == 500 || rec->getLevelValue() == 300))
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else if ((rec->getDataType() == GRB_HUMID_REL &&
-              rec->getLevelType() == LV_ISOBARIC)  // relative humidity at x hpa
-             && (rec->getLevelValue() == 850 || rec->getLevelValue() == 700 ||
-                 rec->getLevelValue() == 500 || rec->getLevelValue() == 300))
-      {
-        if (!storeRecordInMap(pending.release())) return;
-      }
-
-    else {
-      GribV2Record* rec2 = dynamic_cast<GribV2Record*>(rec);
-#if 0
-            fprintf(stderr,
-                       "GribReader: unknown record type: dataType=%d levelType=%d levelValue=%d idCenter==%d && idModel==%d && idGrid==%d\n",
-                       rec->getDataType(), rec->getLevelType(), rec->getLevelValue(),
-                       rec->getIdCenter(), rec->getIdModel(), rec->getIdGrid()
-                );
-#endif
-      if (rec2 == nullptr || !rec2->hasMoreDataSet()) {
-        pending.reset();
-        rec = nullptr;
-      } else {
-        // pending retains ownership until the next dataset transfers state.
-      }
+    auto record = std::make_unique<GribV2Record>(file, id, inventory, budget);
+    if (record->isOk()) {
+      continuation = record->TakeContinuation(++id);
+      previousV2 = true;
+      return record;
     }
-  } while (!b_EOF);
-  // pending deletes any skipped or rejected record on every exit path.
+    if (secondEdition && (count != 8 || memcmp(header, "GRIB", 4)))
+      return std::make_unique<GribV1Record>(file, id, inventory);
+    return record;
+  }
+
+  bool finished{};
+
+private:
+  std::unique_ptr<GribRecord> NextCompressed(bool inventory, std::size_t budget) {
+    const long start = zu_tell(file);
+    if (!previousV2) {
+      auto record = std::make_unique<GribV1Record>(file, id, inventory);
+      if (record->isOk()) return record;
+      if (record->isEof() && zu_tell(file) == start) { finished = true; return {}; }
+    }
+    auto record = std::make_unique<GribV2Record>(file, id, inventory, budget);
+    if (record->isOk()) {
+      continuation = record->TakeContinuation(++id);
+      previousV2 = true;
+      return record;
+    }
+    // Test for clean EOF only after a failed record. On ordinary compressed
+    // files the input remains sequential for every successful record.
+    unsigned char trailing;
+    if (zu_seek(file, start, SEEK_SET) != 0) return record;
+    if (zu_read(file, &trailing, 1) == 0) { finished = true; return {}; }
+    if (!previousV2 || zu_seek(file, start, SEEK_SET) != 0) return record;
+    auto fallback = std::make_unique<GribV1Record>(file, id, inventory);
+    if (fallback->isOk()) previousV2 = false;
+    return fallback;
+  }
+
+  ZUFILE* file;
+  bool previousV2{};
+  int id{1};
+  std::unique_ptr<GribV2Record> continuation;
+};
+
+int VectorComponent(int type) {
+  switch (type) {
+    case GRB_WIND_VX: return 1;
+    case GRB_WIND_VY: return -1;
+    case GRB_WIND_GUST_VX: return 2;
+    case GRB_WIND_GUST_VY: return -2;
+    case GRB_UOGRD: return 3;
+    case GRB_VOGRD: return -3;
+    default: return 0;
+  }
+}
+
+struct PlannedField {
+  std::size_t grid{};
+  std::uint64_t sourceBytes{}, scratch{};
+  std::string product;
+  int component{};
+  bool keep{}, projected{}, gridRelative{};
+  std::size_t partner{SIZE_MAX};
+};
+
+struct PlannedGrid {
+  LambertProjection projection;
+  RegularGrid target;
+  std::unique_ptr<LambertMapping> mapping;
+};
+
+using InputFile = std::unique_ptr<ZUFILE, decltype(&zu_close)>;
+struct PlannedFile {
+  wxString name;
+  InputFile input;
+  std::size_t end{};
+  bool projected{}, complete{};
+};
+
+constexpr auto kScratchAllowance = 4u * 1024 * 1024;
 }
 
 //---------------------------------------------------------------------------------
@@ -351,6 +289,7 @@ void GribReader::copyFirstCumulativeRecord(int dataType, int levelType,
   if (rec == nullptr) {
     rec = getFirstGribRecord(dataType, levelType, levelValue);
     if (rec != nullptr) {
+      if (!RequireRecordSpace(*rec)) return;
       std::unique_ptr<GribRecord> r2(new GribRecord(*rec));
       r2->setRecordCurrentDate(dateref);  // 1er enregistrement factice
       if (!storeRecordInMap(r2.release())) return;
@@ -395,6 +334,7 @@ void GribReader::copyMissingWaveRecords(int dataType, int levelType,
             getGribRecord(dataType, levelType, levelValue, date2);
         if (rec2 && rec2->isOk()) {
           // create a copied record from date2
+          if (!RequireRecordSpace(*rec2)) return;
           std::unique_ptr<GribRecord> r2(new GribRecord(*rec2));
           r2->setRecordCurrentDate(date);
           if (!storeRecordInMap(r2.release())) return;
@@ -479,9 +419,7 @@ void GribReader::copyMissingWaveRecords() {
 }
 
 //---------------------------------------------------------------------------------
-void GribReader::readGribFileContent() {
-  fileSize = zu_filesize(file);
-  readAllGribRecords();
+void GribReader::FinishRecords() {
   createListDates();
   if (resourceLimitExceeded) return;
   //    hoursBetweenRecords = computeHoursBeetweenGribRecords();
@@ -493,6 +431,7 @@ void GribReader::readGribFileContent() {
 
       GribRecord* recY = getGribRecord(GRB_WIND_GUST_VY, LV_GND_SURF, 0, date);
       if (recY == nullptr) continue;
+      if (!RequireRecordSpace(*recX)) return;
       std::unique_ptr<GribRecord> rec(GribRecord::MagnitudeRecord(*recX, *recY));
       if (!rec) continue;
       rec->setDataType(GRB_WIND_GUST);
@@ -518,6 +457,7 @@ void GribReader::readGribFileContent() {
     if (recModel == nullptr) continue;
 
     // Crée un GribRecord avec les dewpoints calculés
+    if (!RequireRecordSpace(*recModel)) return;
     std::unique_ptr<GribRecord> recDewpoint(new GribRecord(*recModel));
     recDewpoint->setDataType(GRB_DEWPOINT);
     for (zuint i = 0; i < (zuint)recModel->getNi(); i++) {
@@ -744,46 +684,254 @@ double GribReader::computeDewPoint(double lon, double lat, time_t now) {
 // Lecture complète d'un fichier GRIB
 //-------------------------------------------------------------------------------
 void GribReader::openFile(const wxString fname) {
-  grib_debug("Open file: %s", (const char*)fname.utf8_str());
-  if (file) { zu_close(file); file = nullptr; }
-  fileName = fname;
-  ok = false;
-  resourceLimitExceeded = false;
-  // clean_all_vectors();
-  //--------------------------------------------------------
-  // Open the file
-  //--------------------------------------------------------
-  file = zu_open_wx(fname, "rb", ZU_COMPRESS_AUTO);
-  if (file == nullptr) {
-    erreur("Can't open file: %s", (const char*)fname.utf8_str());
-    return;
-  }
-  try {
-  readGribFileContent();
+  wxArrayString paths;
+  paths.Add(fname);
+  OpenFiles(paths, GRIB_MAX_READER_BYTES, false);
+}
 
-  // Look for compressed files with alternate extensions
-  if (!ok && !resourceLimitExceeded) {
-    if (file != nullptr) { zu_close(file); file = nullptr; }
-    file = zu_open_wx(fname, "rb", ZU_COMPRESS_BZIP);
-    if (file != nullptr) readGribFileContent();
-  }
-  if (!ok && !resourceLimitExceeded) {
-    if (file != nullptr) { zu_close(file); file = nullptr; }
-    file = zu_open_wx(fname, "rb", ZU_COMPRESS_GZIP);
-    if (file != nullptr) readGribFileContent();
-  }
-  if (!ok && !resourceLimitExceeded) {
-    if (file != nullptr) { zu_close(file); file = nullptr; }
-    file = zu_open_wx(fname, "rb", ZU_COMPRESS_NONE);
-    if (file != nullptr) readGribFileContent();
-  }
-  } catch (...) {
-    zu_close(file);
-    file = nullptr;
-    throw;
-  }
-  if (file != nullptr) {
-    zu_close(file);
-    file = nullptr;
+void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
+                           bool newestFile) {
+  ok = false;
+  byteBudget = budget;
+  resourceLimitExceeded = false;
+  plannedPeakBytes = 0;
+  loadError.clear();
+  loadWarning.clear();
+  openedFiles.Clear();
+  std::vector<PlannedFile> files;
+  std::vector<PlannedField> fields;
+  std::vector<PlannedGrid> grids;
+  bool skippedLambert = false;
+  std::uint64_t inventoryBytes = 0;
+  try {
+    if (retainedBytes > budget) throw grib_decode::BudgetExceeded{};
+    for (const auto& name : names) {
+      const auto start = fields.size();
+      const auto inventoryStart = inventoryBytes;
+      InputFile input(zu_open_wx(name, "rb", ZU_COMPRESS_NONE), &zu_close);
+      if (!input) continue;
+      unsigned char magic[3]{};
+      const int read = zu_read(input.get(), magic, 3);
+      if (read < 0) continue;
+      if (read == 3 && !memcmp(magic, "BZh", 3))
+        input.reset(zu_open_wx(name, "rb", ZU_COMPRESS_BZIP));
+      else if (read >= 2 && magic[0] == 0x1f && magic[1] == 0x8b)
+        input.reset(zu_open_wx(name, "rb", ZU_COMPRESS_GZIP));
+      else
+        zu_rewind(input.get());
+      if (!input) continue;
+      bool selected = false;
+      {
+        RecordStream stream(input.get());
+        bool projected = false, hasKeptField = false;
+        while (auto rec = stream.Next(true, budget - retainedBytes - inventoryBytes)) {
+          auto* v2 = dynamic_cast<GribV2Record*>(rec.get());
+          projected |= v2 && v2->IsLambert();
+          if (!rec->isOk()) break;
+          std::size_t points;
+          if (!grib_decode::gridSize(rec->getNi(), rec->getNj(), points)) break;
+          PlannedField field;
+          field.keep = KeepRecord(rec.get());
+          field.sourceBytes = RecordBytes(points);
+          field.scratch = v2 ? v2->DecodeScratch() : points * 12ull + 20 * 1024 * 1024;
+          if (v2 && v2->IsLambert()) {
+            field.projected = true;
+            if (field.keep) {
+              const auto& geometry = v2->ProjectionGrid();
+              auto found = std::find_if(grids.begin(), grids.end(),
+                  [&](const auto& g) { return g.projection.SourceGrid() == geometry; });
+              field.grid = found - grids.begin();
+              if (found == grids.end())
+                grids.push_back({LambertProjection(geometry), {}, {}});
+              if (!grids[field.grid].projection.TargetGrid(0.12).Count()) {
+                field.keep = false;
+                skippedLambert = true;
+              } else {
+                field.component = VectorComponent(rec->getDataType());
+                field.gridRelative = v2->GridRelative();
+                if (field.component) field.product = v2->ProductIdentity();
+                if (field.gridRelative && (rec->getDataType() == GRB_WIND_DIR ||
+                                           rec->getDataType() == GRB_CUR_DIR)) {
+                  field.keep = false;
+                  skippedLambert = true;
+                }
+              }
+            }
+          }
+          hasKeptField |= field.keep;
+          // Account for the field, pairing map and copies of the product keys.
+          inventoryBytes += 1024ull + 2ull * field.product.capacity();
+          if (retainedBytes + inventoryBytes > budget) throw grib_decode::BudgetExceeded{};
+          fields.push_back(std::move(field));
+        }
+        if (projected && !stream.finished) {
+          loadError = _("The Lambert GRIB is incomplete or uses an unsupported grid or encoding.");
+          return;
+        }
+        if (hasKeptField) {
+          zu_rewind(input.get());
+          files.push_back({name, std::move(input), fields.size(),
+                           projected, stream.finished});
+          selected = true;
+        }
+        if (!selected) {
+          fields.resize(start);
+          inventoryBytes = inventoryStart;
+        }
+      }
+      if (selected && newestFile) break;
+    }
+    if (files.empty()) {
+      loadError = skippedLambert ? _("The file contains no supported Lambert GRIB data.")
+                                 : _("The file contains no usable GRIB data.");
+      return;
+    }
+
+    // Pair in file order for either U/V order. Ambiguous duplicate components
+    // are not paired. All identity comparisons precede any value allocation.
+    using PairKey = std::tuple<std::size_t, int, bool, std::string>;
+    std::map<PairKey, std::vector<std::size_t>> pairs;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+      const auto& field = fields[i];
+      if (field.keep && field.component)
+        pairs[{field.grid, std::abs(field.component), field.gridRelative, field.product}].push_back(i);
+    }
+    for (const auto& [identity, indices] : pairs) {
+      if (indices.size() == 2 && fields[indices[0]].component == -fields[indices[1]].component) {
+        fields[indices[0]].partner = indices[1];
+        fields[indices[1]].partner = indices[0];
+      } else {
+        for (const auto i : indices) fields[i].keep = false;
+        skippedLambert = true;
+      }
+    }
+    pairs.clear();
+
+    std::vector<bool> used(grids.size());
+    for (const auto& f : fields)
+      if (f.projected && f.keep) used[f.grid] = true;
+    bool fits = false;
+    for (const auto tier : {0.03, 0.06, 0.12}) {
+      std::uint64_t maps = 0, meta = inventoryBytes + kScratchAllowance;
+      bool valid = true;
+      for (std::size_t i = 0; i < grids.size(); ++i) {
+        if (!used[i]) continue;
+        auto& g = grids[i];
+        g.target = g.projection.TargetGrid(tier);
+        valid &= g.target.Count() > 0;
+        maps += g.target.Count() * sizeof(LambertMapping::Cell);
+      }
+      if (!valid) continue;
+      std::uint64_t held = 0, stored = retainedBytes, peak = stored + maps + meta;
+      for (std::size_t i = 0; i < fields.size(); ++i) {
+        const auto& f = fields[i];
+        peak = std::max(peak, stored + maps + meta + held + f.scratch);
+        if (!f.keep) continue;
+        if (!f.projected) { stored += f.sourceBytes; continue; }
+        if (f.partner != SIZE_MAX && f.partner > i) {
+          held += f.sourceBytes;
+          continue;
+        }
+        const auto bytes = RecordBytes(grids[f.grid].target.Count());
+        const int count = f.partner == SIZE_MAX ? 1 : 2;
+        peak = std::max(peak, stored + maps + meta + held + f.scratch +
+                             count * bytes);
+        if (count == 2) held -= fields[f.partner].sourceBytes;
+        stored += count * bytes;
+      }
+      peak = std::max(peak, stored + maps + meta);
+      plannedPeakBytes = static_cast<std::size_t>(std::min<std::uint64_t>(peak, SIZE_MAX));
+      if (peak <= budget) { fits = true; break; }
+    }
+    if (!fits) throw grib_decode::BudgetExceeded{};
+
+    std::vector<std::unique_ptr<GribRecord>> pending(fields.size());
+    std::size_t index = 0;
+    std::uint64_t resident = retainedBytes;
+    std::uint64_t mapBytes = 0;
+    for (std::size_t i = 0; i < grids.size(); ++i)
+      if (used[i]) mapBytes += grids[i].target.Count() * sizeof(LambertMapping::Cell);
+    const auto overhead = mapBytes + inventoryBytes + kScratchAllowance;
+    const auto appendDetails = [](wxString& details, const wxString& line) {
+      if (details.empty()) details = line;
+      else if (!details.Contains(line)) details += "\n" + line;
+    };
+
+    for (auto& source : files) {
+      fileName = source.name;
+      fileSize = zu_filesize(source.input.get());
+      RecordStream stream(source.input.get());
+      for (; index < source.end; ++index) {
+        const auto& f = fields[index];
+        auto rec = stream.Next(false, budget - resident - overhead);
+        if (!rec || !rec->isOk()) {
+          // Lambert files are loaded as a complete replacement. Preserve the
+          // legacy behaviour for ordinary files with an unreadable tail.
+          if (source.projected || source.complete) {
+            loadError = _("The GRIB changed or could not be decoded completely.");
+            return;
+          }
+          index = source.end;
+          break;
+        }
+        if (!f.keep) continue;
+        resident += f.sourceBytes;
+        if (!f.projected) {
+          if (!storeRecordInMap(rec.release())) return;
+          continue;
+        }
+        auto* record = static_cast<GribV2Record*>(rec.get());
+        auto& g = grids[f.grid];
+        if (!record->IsLambert() || record->ProjectionGrid() != g.projection.SourceGrid() ||
+            (f.component && record->ProductIdentity() != f.product)) {
+          loadError = _("The Lambert GRIB changed while it was being loaded.");
+          return;
+        }
+        if (f.partner != SIZE_MAX && (VectorComponent(record->getDataType()) != f.component ||
+                                     record->GridRelative() != f.gridRelative)) {
+          loadError = _("The Lambert GRIB changed while it was being loaded.");
+          return;
+        }
+        if (f.partner != SIZE_MAX && f.partner > index) {
+          pending[index] = std::move(rec);
+          continue;
+        }
+        auto paired = f.partner == SIZE_MAX ? nullptr : std::move(pending[f.partner]);
+        auto* other = static_cast<GribV2Record*>(paired.get());
+        if (!g.mapping)
+          g.mapping = std::make_unique<LambertMapping>(g.projection, g.target);
+        const bool reverse = f.component < 0;
+        const bool converted = g.mapping->Convert(reverse ? *other : *record,
+                                                   reverse ? record : other);
+        resident -= f.sourceBytes;
+        if (other) resident -= fields[f.partner].sourceBytes;
+        if (!converted) { skippedLambert = true; continue; }
+        const auto& geometry = g.projection.SourceGrid();
+        const auto details = wxString::Format(
+            _("Lambert conformal forecast resampled to %.2f by %.2f degrees latitude/longitude (source grid %.3g by %.3g km)."),
+            g.target.step, g.target.step, geometry.dx / 1000, geometry.dy / 1000);
+        appendDetails(gridDetails, details);
+        if (!storeRecordInMap(rec.release())) return;
+        if (other && !storeRecordInMap(paired.release())) return;
+        resident += RecordBytes(g.target.Count()) * (other ? 2 : 1);
+      }
+      openedFiles.Add(source.name);
+    }
+    for (auto& grid : grids) grid.mapping.reset();
+    ok = getTotalNumberOfGribRecords() != 0;
+    if (skippedLambert)
+      loadWarning = _("Some Lambert GRIB fields could not be converted. They may use an unsupported grid or have missing or ambiguous vector components.");
+    if (!ok) {
+      loadError = skippedLambert ? loadWarning : _("The file contains no usable GRIB data.");
+      return;
+    }
+    FinishRecords();
+  } catch (const grib_decode::BudgetExceeded&) {
+    resourceLimitExceeded = true;
+    ok = false;
+    loadError = plannedPeakBytes
+        ? wxString::Format(_("The new GRIB needs approximately %.0f MiB to load, but %.0f MiB is available in the forecast memory budget."),
+                           plannedPeakBytes / 1048576.0, budget / 1048576.0)
+        : _("The new GRIB exceeds the available forecast memory budget.");
   }
 }

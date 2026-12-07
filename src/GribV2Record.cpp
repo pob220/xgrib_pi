@@ -174,6 +174,7 @@ public:
   unsigned char *buffer;
   int offset; /* offset in bytes to next GRIB2 section */
   int total_len, disc, ed_num;
+  std::size_t encodedAllocation{};
   int center_id, sub_center_id, table_ver, local_table_ver, ref_time_type;
   int yr, mo, dy, time;
   int prod_status, data_type;
@@ -353,6 +354,35 @@ static void parse_earth(GRIBMessage *grib_msg) {
       b[25];  // Scale factor of minor axis of oblate spheroid Earth
   grib_msg->md.earth_minor_scale_value =
       uint4(b + 26);  // Scaled value of minor axis of oblate spheroid Earth
+}
+
+static LambertGrid lambertGeometry(const GRIBMetadata& md) {
+  double major = 0, minor = 0;
+  const auto scaled = [](unsigned char scale, unsigned value) {
+    const int exponent = scale & 0x80 ? -(scale & 0x7f) : scale;
+    return scale != 255 && value != UINT32_MAX ? value * std::pow(10.0, -exponent) : 0;
+  };
+  switch (md.earth_shape) {
+    case 0: major = minor = 6367470; break;
+    case 1:
+      major = minor = scaled(md.earth_sphere_scale_factor, md.earth_sphere_scale_value);
+      break;
+    case 2: major = 6378160; minor = 6356775; break;
+    case 3:
+    case 7: {
+      const double units = md.earth_shape == 3 ? 1000 : 1;
+      major = units * scaled(md.earth_major_scale_factor, md.earth_major_scale_value);
+      minor = units * scaled(md.earth_minor_scale_factor, md.earth_minor_scale_value);
+      break;
+    }
+    case 4: major = 6378137; minor = 6356752.314; break;
+    case 5: major = 6378137; minor = 6356752.314245; break;
+    case 6: major = minor = 6371229; break;
+    case 8: major = minor = 6371200; break;
+  }
+  return {md.nx, md.ny, md.slat, md.slon, md.lats.lad, md.lons.lov,
+          md.latin1, md.latin2, md.xinc.dxinc, md.yinc.dyinc, major, minor,
+          static_cast<unsigned>(md.scan_mode), static_cast<unsigned>(md.proj_flag)};
 }
 
 static bool unpackGDS(GRIBMessage *grib_msg) {
@@ -1517,6 +1547,13 @@ void GribV2Record::readDataSet(ZUFILE *file) {
         if (ok) {
           Ni = grib_msg->md.nx;
           Nj = grib_msg->md.ny;
+          if (grib_msg->md.gds_templ_num == 30) {
+            // Projected coordinates must never be exposed as lat/lon endpoints.
+            lambert = lambertGeometry(grib_msg->md);
+            gridRelative = (grib_msg->md.rescomp & 8) != 0;
+          } else {
+            lambert = {};
+          }
           La1 = grib_msg->md.slat;
           Lo1 = grib_msg->md.slon;
           La2 = grib_msg->md.lats.elat;
@@ -1527,6 +1564,7 @@ void GribV2Record::readDataSet(ZUFILE *file) {
           isScanIpositive = (scanFlags & 0x80) == 0;
           isScanJpositive = (scanFlags & 0x40) != 0;
           isAdjacentI = (scanFlags & 0x20) == 0;
+          if (IsLambert()) break;
           if (Lo1 >= 0 && Lo1 <= 180 && Lo2 < 0)
             Lo2 +=
                 360.0;  // cross the 180 deg meridien,beetwen alaska and russia
@@ -1566,10 +1604,24 @@ void GribV2Record::readDataSet(ZUFILE *file) {
           // grib_msg->md.pds_templ_num, grib_msg->md.param_cat,
           // grib_msg->md.param_num);
           productTemplate = grib_msg->md.pds_templ_num;
+          if (IsLambert()) {
+            // Use the full identification and product definition, including the
+            // unrounded level, ensemble and statistical interval. Only the
+            // parameter number differs between components of the same pair.
+            const char* buffer = reinterpret_cast<const char*>(grib_msg->buffer);
+            const char* section = buffer + grib_msg->offset / 8;
+            productIdentity.assign(buffer + 21, 16);
+            productIdentity.push_back(static_cast<char>(productDiscipline));
+            productIdentity.append(section + 5, 5);
+            productIdentity.append(section + 11, len - 11);
+          }
           dataCat = grib_msg->md.param_cat;
           dataNum = grib_msg->md.param_num;
-          dataType =
-              GribV2DataTypeForParameter(productDiscipline, dataCat, dataNum);
+          // NCEP's MAPS mean-sea-level pressure is used by HRRR.
+          if (idCenter == 7 && productDiscipline == 0 && dataCat == 3 && dataNum == 198)
+            dataType = GRB_PRESSURE;
+          else
+            dataType = GribV2DataTypeForParameter(productDiscipline, dataCat, dataNum);
           if (dataType == 255) {
             // printf("unused data type, skip\n");
             skip = true;
@@ -1605,9 +1657,24 @@ void GribV2Record::readDataSet(ZUFILE *file) {
       case 5:  //  Section 5: Data Representation Section
         if (skip == true) break;
         ok = unpackDRS(grib_msg);
+        if (ok) {
+          const auto& md = grib_msg->md;
+          const std::uint64_t points = std::uint64_t(Ni) * Nj;
+          std::uint64_t extra = 8;
+          if (md.drs_templ_num == 2 || md.drs_templ_num == 3) extra = 20;
+          if (md.drs_templ_num == 40 || md.drs_templ_num == 40000) extra = 64;
+          // Include explicit/expanded bitmaps, decoder work arrays, scan
+          // reordering, codec overhead and encoded message read growth.
+          const std::uint64_t bytes = std::uint64_t(grib_msg->encodedAllocation) * 3 +
+              points * (extra + 3) + 4 * 1024 * 1024;
+          decodeScratch = static_cast<std::size_t>(std::min<std::uint64_t>(bytes, SIZE_MAX));
+          if (!metadataOnly && decodeScratch > availableBytes)
+            throw grib_decode::BudgetExceeded{};
+        }
         break;
       case 6:  //  Section 6: Bit-Map Section
         if (skip == true) break;
+        if (metadataOnly) break;
         ok = unpackBMS(grib_msg);
         if (ok) {
           if (grib_msg->md.bms_ind != 255 && grib_msg->md.bmssize != 0) {
@@ -1619,7 +1686,7 @@ void GribV2Record::readDataSet(ZUFILE *file) {
         }
         break;
       case 7:  // Section 7: Data Section
-        if (skip == false) {
+        if (!skip && !metadataOnly) {
           ok = unpackDS(grib_msg);
           if (ok) {
             data = grib_msg->grids.gridpoints;
@@ -1661,7 +1728,10 @@ void GribV2Record::readDataSet(ZUFILE *file) {
 }
 
 // -----------------
-GribV2Record::GribV2Record(ZUFILE *file, int id_) : GribV2Record() {
+GribV2Record::GribV2Record(ZUFILE *file, int id_, bool inventory, std::size_t budget)
+    : GribV2Record() {
+  metadataOnly = inventory;
+  availableBytes = budget;
   id = id_;
   seekStart = zu_tell(file);  // moved to section 0 read
   data = nullptr;
@@ -1730,18 +1800,49 @@ bool GribV2Record::hasMoreDataSet() const {
 
 // ---------------------------------------
 GribV2Record *GribV2Record::GribV2NextDataSet(ZUFILE *file, int id_) {
-  if (!hasMoreDataSet()) return nullptr;
-  std::unique_ptr<GribV2Record> next(new GribV2Record(static_cast<const GribRecord&>(*this)));
-  delete[] next->data;
-  next->data = nullptr;
-  delete[] next->BMSbits;
-  next->BMSbits = nullptr;
+  auto next = TakeContinuation(id_);
+  if (next) next->ReadNextDataSet(file, availableBytes);
+  return next.release();
+}
+
+std::unique_ptr<GribV2Record> GribV2Record::TakeContinuation(int nextId) {
+  if (!hasMoreDataSet()) return {};
+  auto next = std::make_unique<GribV2Record>();
+  next->copyMetadata(*this);
+  next->lambert = lambert;
+  next->gridRelative = gridRelative;
+  next->metadataOnly = metadataOnly;
   next->grib_msg = grib_msg;
   grib_msg = nullptr;
-  next->id = id_;
+  next->id = nextId;
   next->productDiscipline = productDiscipline;
-  next->readDataSet(file);
-  return next.release();
+  return next;
+}
+
+void GribV2Record::ReadNextDataSet(ZUFILE* file, std::size_t budget) {
+  availableBytes = budget;
+  readDataSet(file);
+}
+
+void GribV2Record::SetRegularGrid(const RegularGrid& grid,
+                                  std::unique_ptr<double[]> values) {
+  delete[] data;
+  delete[] BMSbits;
+  data = values.release();
+  BMSbits = nullptr;
+  BMSsize = 0;
+  hasBMS = false;
+  Ni = grid.nx;
+  Nj = grid.ny;
+  Lo1 = lonMin = grid.west;
+  La1 = latMin = grid.south;
+  Lo2 = lonMax = grid.west + (Ni - 1) * grid.step;
+  La2 = latMax = grid.south + (Nj - 1) * grid.step;
+  Di = Dj = grid.step;
+  scanFlags = 0x40;
+  isScanIpositive = isScanJpositive = isAdjacentI = isUeastVnorth = hasDiDj = true;
+  gridType = 0;
+  std::string{}.swap(productIdentity);
 }
 
 // Copies are complete independent records; parser continuation is transferred
@@ -1775,29 +1876,60 @@ GribV2Record::~GribV2Record() { delete grib_msg; }
 //----------------------------------------------
 // SECTION 0: THE INDICATOR SECTION (IS)
 //----------------------------------------------
-static bool unpackIS(ZUFILE *fp, GRIBMessage *msg) {
+static bool unpackIS(ZUFILE *fp, GRIBMessage *msg, bool metadataOnly,
+                     std::size_t budget) {
   unsigned char header[16] = {'G', 'R', 'I', 'B'};
   if (zu_read(fp, header + 4, 12) != 12 || header[7] != 2) return false;
   // GRIB2 length is unsigned 64-bit, not just its low 32 bits.
   if (uint4(header + 8) != 0) return false;
   const std::uint32_t length = uint4(header + 12);
   if (length < 41 || length > GRIB_MAX_MESSAGE_BYTES || length > (INT_MAX - 7) / 8) return false;
+  msg->encodedAllocation = length;
+  if (!metadataOnly && std::uint64_t(length) * 3 > budget)
+    throw grib_decode::BudgetExceeded{};
   // Read incrementally: a tiny truncated file must not force a large allocation
   // merely by advertising a huge message in its indicator section.
   std::vector<unsigned char> bytes(header, header + 16);
   unsigned char chunk[65536];
-  while (bytes.size() < length) {
+  if (metadataOnly) {
+    // Compact the message to its section headers and grid/product templates.
+    // Seeking preserves the full parser's section order and trailer checks.
+    std::uint32_t remaining = length - 20;
+    while (remaining) {
+      unsigned char sec[5];
+      if (remaining < 5 || zu_read(fp, sec, 5) != 5) return false;
+      const auto size = uint4(sec);
+      if (size < 5 || size > remaining) return false;
+      const std::uint32_t saved = sec[4] <= 5 && sec[4] != 2 ? size : 5;
+      if (saved > 65536 || bytes.size() + saved > budget)
+        throw grib_decode::BudgetExceeded{};
+      const auto start = bytes.size();
+      bytes.insert(bytes.end(), sec, sec + 5);
+      const auto offset = bytes.size();
+      bytes.resize(offset + saved - 5);
+      if (zu_read(fp, bytes.data() + offset, saved - 5) != int(saved - 5) ||
+          (size != saved && zu_seek(fp, size - saved, SEEK_CUR) != 0)) return false;
+      bytes[start] = saved >> 24;
+      bytes[start + 1] = saved >> 16;
+      bytes[start + 2] = saved >> 8;
+      bytes[start + 3] = saved;
+      remaining -= size;
+    }
+    if (zu_read(fp, chunk, 4) != 4) return false;
+    bytes.insert(bytes.end(), chunk, chunk + 4);
+  }
+  while (!metadataOnly && bytes.size() < length) {
     const std::size_t count = std::min<std::size_t>(sizeof(chunk), length - bytes.size());
     if (zu_read(fp, chunk, count) != static_cast<int>(count)) return false;
     bytes.insert(bytes.end(), chunk, chunk + count);
   }
-  std::unique_ptr<unsigned char[]> buffer(new unsigned char[length + 4]());
-  memcpy(buffer.get(), bytes.data(), length);
+  std::unique_ptr<unsigned char[]> buffer(new unsigned char[bytes.size() + 4]());
+  memcpy(buffer.get(), bytes.data(), bytes.size());
   delete[] msg->buffer;
   msg->buffer = buffer.release();
   msg->disc = header[6];
   msg->ed_num = header[7];
-  msg->total_len = length;
+  msg->total_len = bytes.size();
   msg->num_grids = 0;
   msg->offset = 128;
   return validateMessage(msg);
@@ -1834,7 +1966,7 @@ bool GribV2Record::readGribSection0_IS(ZUFILE *file, bool b_skip_initial_GRIB) {
 
   seekStart = zu_tell(file) - 4;
   // totalSize = readInt3(file);
-  if (unpackIS(file, grib_msg) == false) {
+  if (unpackIS(file, grib_msg, metadataOnly, availableBytes) == false) {
     ok = false;
     eof = true;
     return false;

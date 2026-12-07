@@ -36,7 +36,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //----------------------------------------------
 class GribV1Record : public GribRecord {
 public:
-  GribV1Record(ZUFILE* file, int id_);
+  GribV1Record(ZUFILE* file, int id_, bool metadataOnly = false);
   GribV1Record(const GribRecord& rec);
   GribV1Record(const GribV1Record& rec);
   GribV1Record& operator=(const GribV1Record& rec);

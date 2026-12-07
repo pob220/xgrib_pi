@@ -114,6 +114,11 @@ int round(double x) {
 #ifdef __WXQT__
 #include "qdebug.h"
 #endif
+#ifdef __OCPN__ANDROID__
+#include <QMessageBox>
+#include <QString>
+#include <QTimer>
+#endif
 
 #if wxCHECK_VERSION(2, 9, 4) /* to work with wx 2.8 */
 #define SetBitmapLabelLabel SetBitmap
@@ -268,6 +273,10 @@ GRIBUICtrlBar::GRIBUICtrlBar(wxWindow* parent, wxWindowID id,
   closeButton->SetMinSize(wxSize(105, 50));
   closeButton->Bind(wxEVT_BUTTON,
                     [this](wxCommandEvent&) { Close(); });
+  m_forecastDetailsButton = new wxButton(this, wxID_ANY, _("Forecast details"));
+  m_forecastDetailsButton->Bind(wxEVT_BUTTON, &GRIBUICtrlBar::OnForecastDetails, this);
+  m_forecastDetailsButton->Hide();
+  header->Add(m_forecastDetailsButton, 0, wxALL, 5);
   header->Add(closeButton, 0, wxALL, 5);
   androidContent->Insert(0, header, 0, wxEXPAND);
 
@@ -643,14 +652,85 @@ void GRIBUICtrlBar::SetRequestButtonBitmap(int type) {
   SetActionButtonBitmap(m_actionDownloadButton, request, "request");
 }
 
+namespace {
+void ShowForecastMessage(wxWindow* window, const wxString& title,
+                         const wxString& message, bool warning) {
+#ifdef __OCPN__ANDROID__
+  auto* parent = static_cast<QWidget*>(window->GetHandle());
+  // The native window may still be under construction during auto-load.
+  // Schedule the message on Qt after the toolbar callback returns.
+  QTimer::singleShot(0, parent, [parent, title, message, warning] {
+    const auto caption = QString::fromUtf8(title.utf8_str().data());
+    const auto body = QString::fromUtf8(message.utf8_str().data());
+    if (warning) QMessageBox::warning(parent, caption, body);
+    else QMessageBox::information(parent, caption, body);
+  });
+#else
+  wxMessageBox(message, title, wxOK | (warning ? wxICON_WARNING : wxICON_INFORMATION), window);
+#endif
+}
+}
+
 void GRIBUICtrlBar::OpenFile(bool newestFile) {
+  OpenForecast(m_file_names, newestFile);
+}
+
+bool GRIBUICtrlBar::OpenForecast(const wxArrayString& names, bool newestFile) {
+  auto paths = names;
+  if (newestFile || paths.empty()) {
+    paths = GetFilesInDirectory();
+    newestFile = true;
+  }
+  if (paths.empty()) return false;
+
+  const auto budget = pPlugIn->AvailableForecastBytes();
+  std::shared_ptr<GRIBFile> replacement;
+  wxString error;
+  try {
+    replacement = std::make_shared<GRIBFile>(
+        paths, pPlugIn->GetCopyFirstCumRec(), pPlugIn->GetCopyMissWaveRec(),
+        newestFile, budget);
+    if (!replacement->IsOK()) {
+      error = replacement->GetLastMessage();
+      if (error.empty()) error = _("The file contains no usable GRIB data.");
+    }
+    else if (replacement->GetRecordSetArrayPtr()->IsEmpty()) {
+      error = _("The file contains no usable GRIB data.");
+    }
+    if (error.empty()) {
+      paths = replacement->GetFileNames();
+      pPlugIn->TrackForecast(replacement);
+    }
+  } catch (const std::bad_alloc&) {
+    error = _("There is insufficient memory to load the new GRIB.");
+  }
+  if (!error.empty()) {
+    replacement.reset();
+    if (m_bGRIBActiveFile) error += "\n\n" + _("The previous forecast is still loaded.");
+    wxLogMessage("xGRIB: %s", error);
+    ShowForecastMessage(this, _("Unable to load GRIB"), error, true);
+    return false;
+  }
+
+  // Keep the previous dataset alive until the timeline and overlay stop
+  // referencing it. No forecast state is changed on preparation failure.
+  auto previous = std::move(m_bGRIBActiveFile);
+  m_bGRIBActiveFile = std::move(replacement);
+  m_file_names = std::move(paths);
+  if (!m_file_names.empty()) m_grib_dir = wxFileName(m_file_names[0]).GetPath();
+  wxLogMessage("xGRIB: loaded %zu times, %zu MiB decoded, %zu MiB planned peak; %s",
+      m_bGRIBActiveFile->GetRecordSetArrayPtr()->GetCount(),
+      m_bGRIBActiveFile->DecodedBytes() / (1024 * 1024),
+      m_bGRIBActiveFile->PlannedPeakBytes() / (1024 * 1024),
+      m_bGRIBActiveFile->GridDetails());
+
   m_bpPlay->SetBitmapLabel(
       GetScaledBitmap(wxBitmap(play), "play", m_ScaledFactor));
   m_cRecordForecast->Clear();
   pPlugIn->GetGRIBOverlayFactory()->ClearParticles();
   m_Altitude = 0;
   m_FileIntervalIndex = m_OverlaySettings.m_SlicesPerUpdate;
-  m_bGRIBActiveFile.reset();
+  StopPlayBack();
   delete m_pTimelineSet;
   m_pTimelineSet = nullptr;
   m_sTimeline->SetValue(0);
@@ -660,68 +740,33 @@ void GRIBUICtrlBar::OpenFile(bool newestFile) {
   m_SelectionIsSaved = false;
   m_HasAltitude = false;
 
-  // get more recent file in default directory if necessary
-  wxFileName f;
-  if (newestFile)
-    m_file_names.Clear();  // file names list must be cleared if we expect only
-                           // the newest file! otherwise newest file is added to
-                           // the previously recorded, what we don't want
-  if (m_file_names.IsEmpty()) {  // in any case were there is no filename
-                                 // previously recorded, we must take the newest
-    m_file_names = GetFilesInDirectory();
-    newestFile = true;
-  }
-
-  m_bGRIBActiveFile = std::make_shared<GRIBFile>(m_file_names, pPlugIn->GetCopyFirstCumRec(),
-                                   pPlugIn->GetCopyMissWaveRec(), newestFile);
-
-  ArrayOfGribRecordSets* rsa = m_bGRIBActiveFile->GetRecordSetArrayPtr();
-  wxString title;
-  if (m_bGRIBActiveFile->IsOK()) {
-    wxFileName fn(m_bGRIBActiveFile->GetFileNames()[0]);
-    title = (_("File: "));
+  auto* rsa = m_bGRIBActiveFile->GetRecordSetArrayPtr();
+  const wxFileName fn(m_bGRIBActiveFile->GetFileNames()[0]);
+  wxString title = _("File: ");
 #ifdef __OCPN__ANDROID__
-    title.Append(fn.GetFullName());
+  title += fn.GetFullName();
 #else
-    title.Append(fn.GetFullPath());
+  title += fn.GetFullPath();
 #endif
-    if (rsa->GetCount() == 0) {  // valid but empty file
-      m_bGRIBActiveFile.reset();
-      title.Prepend(_("Error! ")).Append(_(" contains no valid data!"));
-    } else {
-      PopulateComboDataList();
-      title.append(" (" +
-                   FormatTime(
-                       wxDateTime(m_bGRIBActiveFile->GetRefDateTime())) +
-                   ")");
-
-      if (rsa->GetCount() > 1) {
-        GribRecordSet &first = rsa->Item(0), &second = rsa->Item(1),
-                      &last = rsa->Item(rsa->GetCount() - 1);
-
-        // compute ntotal time span
-        wxTimeSpan span = wxDateTime(last.m_Reference_Time) -
-                          wxDateTime(first.m_Reference_Time);
-        m_TimeLineHours = span.GetHours();
-
-        // get file interval index and update intervale choice if necessary
-        int halfintermin(wxTimeSpan(wxDateTime(second.m_Reference_Time) -
-                                    wxDateTime(first.m_Reference_Time))
-                             .GetMinutes() /
-                         2);
-        for (m_FileIntervalIndex = 0;; m_FileIntervalIndex++) {
-          if (m_OverlaySettings.GetMinFromIndex(m_FileIntervalIndex) >
-              halfintermin)
-            break;
-        }
-        if (m_FileIntervalIndex > 0) m_FileIntervalIndex--;
-        if (m_OverlaySettings.m_SlicesPerUpdate > m_FileIntervalIndex)
-          m_OverlaySettings.m_SlicesPerUpdate = m_FileIntervalIndex;
-      }
-    }
-  } else {
-    m_bGRIBActiveFile.reset();
-    title = _("No valid GRIB file");
+  PopulateComboDataList();
+  title += " (" + FormatTime(wxDateTime(m_bGRIBActiveFile->GetRefDateTime())) + ")";
+  if (m_forecastDetailsButton)
+    m_forecastDetailsButton->Show(!m_bGRIBActiveFile->GridDetails().empty() ||
+                                  !m_bGRIBActiveFile->LoadWarning().empty());
+  if (rsa->GetCount() > 1) {
+    const GribRecordSet &first = rsa->Item(0), &second = rsa->Item(1),
+                        &last = rsa->Item(rsa->GetCount() - 1);
+    const auto span = wxDateTime(last.m_Reference_Time) -
+                      wxDateTime(first.m_Reference_Time);
+    m_TimeLineHours = span.GetHours();
+    const int halfMinutes = (wxDateTime(second.m_Reference_Time) -
+                             wxDateTime(first.m_Reference_Time)).GetMinutes() / 2;
+    for (m_FileIntervalIndex = 0;
+         m_OverlaySettings.GetMinFromIndex(m_FileIntervalIndex) <= halfMinutes;
+         ++m_FileIntervalIndex) {}
+    if (m_FileIntervalIndex > 0) --m_FileIntervalIndex;
+    if (m_OverlaySettings.m_SlicesPerUpdate > m_FileIntervalIndex)
+      m_OverlaySettings.m_SlicesPerUpdate = m_FileIntervalIndex;
   }
   pPlugIn->GetGRIBOverlayFactory()->SetMessage(title);
   SetTitle(title);
@@ -764,11 +809,6 @@ void GRIBUICtrlBar::OpenFile(bool newestFile) {
 
   SetCanvasContextMenuItemViz(pPlugIn->m_MenuItem, m_TimeLineHours != 0);
 
-  //
-  if (m_bGRIBActiveFile == nullptr) {
-    // there's no data we can use in this file
-    return;
-  }
   //  Try to verify that there will be at least one parameter in the GRIB file
   //  that is enabled for display This will ensure that at least "some" data is
   //  displayed on file change, and so avoid user confusion of no data shown.
@@ -822,6 +862,11 @@ void GRIBUICtrlBar::OpenFile(bool newestFile) {
       }
     }
   }
+  if (!m_bGRIBActiveFile->LoadWarning().empty()) {
+    wxLogMessage("xGRIB: %s", m_bGRIBActiveFile->LoadWarning());
+    ShowForecastMessage(this, _("Forecast details"), m_bGRIBActiveFile->LoadWarning(), true);
+  }
+  return true;
 }
 
 bool GRIBUICtrlBar::GetGribZoneLimits(GribTimelineRecordSet* timelineSet,
@@ -1285,6 +1330,11 @@ void GRIBUICtrlBar::OnMouseEvent(wxMouseEvent& event) {
                         m_ScaledFactor));
     MenuAppend(xmenu, ID_BTNOPENFILE, _("Open a new file"), wxITEM_NORMAL,
                GetScaledBitmap(wxBitmap(openfile), "openfile", m_ScaledFactor));
+    if (m_bGRIBActiveFile) {
+      const int detailsId = wxWindow::NewControlId();
+      xmenu->Append(detailsId, _("Forecast details"));
+      xmenu->Bind(wxEVT_MENU, &GRIBUICtrlBar::OnForecastDetails, this, detailsId);
+    }
     MenuAppend(xmenu, ID_BTNSETTING, _("Settings"), wxITEM_NORMAL,
                GetScaledBitmap(wxBitmap(setting), "setting", m_ScaledFactor));
     bool requeststate1 = m_ZoneSelMode == AUTO_SELECTION ||
@@ -1412,7 +1462,7 @@ void GRIBUICtrlBar::OnRequestForecastData(wxCommandEvent& event) {
 #ifdef __OCPN__ANDROID__
   if (!m_androidGribGeneratorDialog)
     m_androidGribGeneratorDialog = new AndroidGribGeneratorDialog(
-        GetParent(), [this](const wxString& path) { OpenGeneratedGrib(path); },
+        GetParent(), [this](const wxString& path) { return OpenGeneratedGrib(path); },
         pPlugIn->m_world_models_catalog);
   Hide();
   m_androidGribGeneratorDialog->ShowMobile(pPlugIn->GetCurrentViewPort(), true);
@@ -1443,7 +1493,7 @@ void GRIBUICtrlBar::OnEnvironmentalGrib(wxCommandEvent& event) {
 #ifdef __OCPN__ANDROID__
   if (!m_androidGribGeneratorDialog) {
     m_androidGribGeneratorDialog = new AndroidGribGeneratorDialog(
-        GetParent(), [this](const wxString& path) { OpenGeneratedGrib(path); },
+        GetParent(), [this](const wxString& path) { return OpenGeneratedGrib(path); },
         pPlugIn->m_world_models_catalog);
   }
   Hide();
@@ -1453,7 +1503,7 @@ void GRIBUICtrlBar::OnEnvironmentalGrib(wxCommandEvent& event) {
 #else
   if (!m_environmentalGribDialog) {
     m_environmentalGribDialog = new EnvironmentalGribDialog(
-        this, [this](const wxString& path) { OpenGeneratedGrib(path); });
+        this, [this](const wxString& path) { return OpenGeneratedGrib(path); });
     m_environmentalGribDialog->SetDisplayTimeZone(
         m_OverlaySettings.m_bUseLocalTimeZone,
         m_OverlaySettings.m_sDisplayTimeZone);
@@ -1608,44 +1658,38 @@ void GRIBUICtrlBar::OnCompositeDialog(wxCommandEvent& event) {
   event.Skip();
 }
 
-void GRIBUICtrlBar::OpenFileFromJSON(wxString json) {
-  // construct the JSON root object
-  wxJSONValue root;
-  // construct a JSON parser
-  wxJSONReader reader;
-
-  int numErrors = reader.Parse(json, &root);
-  if (numErrors > 0) {
-    return;
-  }
-
-  wxString file = root[("grib_file")].AsString();
-
-  if (file.Length() && wxFileExists(file)) {
-    wxFileName fn(file);
-    m_grib_dir = fn.GetPath();
-    m_file_names.Clear();
-    m_file_names.Add(file);
-    OpenFile();
-  }
+void GRIBUICtrlBar::OnForecastDetails(wxCommandEvent&) {
+  if (!m_bGRIBActiveFile) return;
+  wxString details = GetTitle();
+  const auto grid = m_bGRIBActiveFile->GridDetails();
+  const auto warning = m_bGRIBActiveFile->LoadWarning();
+  if (!grid.empty()) details += "\n\n" + grid;
+  if (!warning.empty()) details += "\n\n" + warning;
+  ShowForecastMessage(this, _("Forecast details"), details, false);
 }
 
-void GRIBUICtrlBar::OpenGeneratedGrib(const wxString& path) {
+bool GRIBUICtrlBar::OpenFileFromJSON(wxString json) {
+  wxJSONValue root;
+  if (wxJSONReader().Parse(json, &root) != 0) return false;
+  const auto path = root["grib_file"].AsString();
+  if (path.empty() || !wxFileExists(path)) return false;
+  wxArrayString paths;
+  paths.Add(path);
+  return OpenForecast(paths);
+}
+
+bool GRIBUICtrlBar::OpenGeneratedGrib(const wxString& path) {
   if (!wxFileExists(path)) {
     wxLogWarning("xGRIB: generated file no longer exists: %s", path);
-    return;
+    return false;
   }
-
-  wxFileName file(path);
-  m_grib_dir = file.GetPath();
-  m_file_names.Clear();
-  m_file_names.Add(path);
-  OpenFile(false);
-  // Unlike the file picker, the generator callback previously left the cursor
-  // panel in its empty-file state, hiding every available parameter checkbox.
+  wxArrayString paths;
+  paths.Add(path);
+  if (!OpenForecast(paths)) return false;
   SetDialogsStyleSizePosition(true);
   UpdateTrackingControl();
   wxLogMessage("xGRIB: opened generated GRIB: %s", path);
+  return true;
 }
 
 void GRIBUICtrlBar::OnPlayStop(wxCommandEvent& event) {
@@ -2069,17 +2113,12 @@ void GRIBUICtrlBar::OnOpenFile(wxCommandEvent& event) {
   if (result == wxID_OK) {
     ::wxBeginBusyCursor();
 
-    m_grib_dir = dialog->GetDirectory();
-    dialog->GetPaths(m_file_names);
-    if (!m_file_names.IsEmpty()) {
-      SetTitle(_("File: ") + m_file_names[0]);
-      Update();
+    wxArrayString paths;
+    dialog->GetPaths(paths);
+    if (OpenForecast(paths)) {
+      if (g_pi && g_pi->m_bZoomToCenterAtInit) DoZoomToCenter();
+      SetDialogsStyleSizePosition(true);
     }
-    OpenFile();
-    if (g_pi) {
-      if (g_pi->m_bZoomToCenterAtInit) DoZoomToCenter();
-    }
-    SetDialogsStyleSizePosition(true);
     ::wxEndBusyCursor();
   }
   delete dialog;
@@ -2094,22 +2133,11 @@ void GRIBUICtrlBar::OnOpenFile(wxCommandEvent& event) {
       nullptr, &file, _("Select a GRIB file"), m_grib_dir, "", "*.*");
 
   if (response == wxID_OK) {
-    wxFileName fn(file);
-    m_grib_dir = fn.GetPath();
-    m_file_names.Clear();
-    m_file_names.Add(file);
-    OpenFile();
-    SetDialogsStyleSizePosition(true);
+    wxArrayString paths;
+    paths.Add(file);
+    if (OpenForecast(paths)) SetDialogsStyleSizePosition(true);
   }
 #endif
-}
-
-void GRIBUICtrlBar::CreateActiveFileFromNames(const wxArrayString& filenames) {
-  if (filenames.GetCount() != 0) {
-    m_bGRIBActiveFile = nullptr;
-    m_bGRIBActiveFile = std::make_shared<GRIBFile>(filenames, pPlugIn->GetCopyFirstCumRec(),
-                                     pPlugIn->GetCopyMissWaveRec());
-  }
 }
 
 void GRIBUICtrlBar::PopulateComboDataList() {
@@ -2453,55 +2481,24 @@ std::size_t GRIBFile::DecodedBytes() const {
   return m_pGribReader ? m_pGribReader->RetainedBytes() : 0;
 }
 
+wxString GRIBFile::GridDetails() const { return m_pGribReader->GridDetails(); }
+
+wxString GRIBFile::LoadWarning() const { return m_pGribReader->LoadWarning(); }
+
+std::size_t GRIBFile::PlannedPeakBytes() const {
+  return m_pGribReader->PlannedPeakBytes();
+}
+
 GRIBFile::GRIBFile(const wxArrayString& file_names, bool CumRec, bool WaveRec,
-                   bool newestFile)
-    : m_counter(++ID) {
-  m_bOK = false;  // Assume ok until proven otherwise
-  m_pGribReader = nullptr;
-  m_last_message = wxEmptyString;
-  for (unsigned int i = 0; i < file_names.GetCount(); i++) {
-    wxString file_name = file_names[i];
-    if (::wxFileExists(file_name)) m_bOK = true;
-  }
-
-  if (m_bOK == false) {
-    m_last_message = _(" files don't exist!");
-    return;
-  }
-  //    Use the zyGrib support classes, as (slightly) modified locally....
-  m_pGribReader = new GribReader();
-
-  //    Read and ingest the entire GRIB file.......
-  m_bOK = false;
-  wxString file_name;
-  for (unsigned int i = 0; i < file_names.GetCount(); i++) {
-    file_name = file_names[i];
-    m_pGribReader->openFile(file_name);
-
-    if (m_pGribReader->isResourceLimitExceeded()) {
-      m_bOK = false;
-      m_last_message = _(" GRIB set exceeds the safe memory limit");
-      return;
-    }
-
-    if (m_pGribReader->isOk()) {
-      m_bOK = true;
-      if (newestFile) {
-        break;
-      }
-    }
-  }
-  if (m_bOK == false) {
-    m_last_message = _(" can't be read!");
+                   bool newestFile, std::size_t budget)
+    : m_counter(++ID), m_bOK(false), m_pGribReader(std::make_unique<GribReader>()) {
+  m_pGribReader->OpenFiles(file_names, budget, newestFile);
+  if (!m_pGribReader->isOk()) {
+    m_last_message = m_pGribReader->LoadError();
     return;
   }
 
-  if (newestFile) {
-    m_FileNames.Clear();
-    m_FileNames.Add(file_name);
-  } else {
-    m_FileNames = file_names;
-  }
+  m_FileNames = m_pGribReader->OpenedFiles();
 
   // fixup Accumulation records
   m_pGribReader->computeAccumulationRecords(GRB_PRECIP_TOT, LV_GND_SURF, 0);
@@ -2514,6 +2511,11 @@ GRIBFile::GRIBFile(const wxArrayString& file_names, bool CumRec, bool WaveRec,
   if (WaveRec)
     m_pGribReader->copyMissingWaveRecords();  //  ""                   ""
 
+  m_bOK = m_pGribReader->isOk();
+  if (!m_bOK) {
+    m_last_message = m_pGribReader->LoadError();
+    return;
+  }
   m_nGribRecords = m_pGribReader->getTotalNumberOfGribRecords();
 
   //    Walk the GribReader date list to populate our array of GribRecordSets
@@ -2877,7 +2879,7 @@ GRIBFile::GRIBFile(const wxArrayString& file_names, bool CumRec, bool WaveRec,
         pRec->getRecordRefDate();  // to ovoid crash with some bad files
 }
 
-GRIBFile::~GRIBFile() { delete m_pGribReader; }
+GRIBFile::~GRIBFile() = default;
 
 //---------------------------------------------------------------------------------------
 //               GRIB Cursor Data Ctrl & Display implementation

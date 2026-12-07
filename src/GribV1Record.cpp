@@ -316,7 +316,7 @@ void GribV1Record::translateDataType() {
 //-------------------------------------------------------------------------------
 // Lecture depuis un fichier
 //-------------------------------------------------------------------------------
-GribV1Record::GribV1Record(ZUFILE* file, int id_) {
+GribV1Record::GribV1Record(ZUFILE* file, int id_, bool metadataOnly) {
   id = id_;
   //   seekStart = zu_tell(file);           // moved to section 0 read
   data = nullptr;
@@ -381,11 +381,14 @@ GribV1Record::GribV1Record(ZUFILE* file, int id_) {
     ok = readGribSection2_GDS(file);
     if (ok && zu_seek(file, fileOffset2 + sectionSize2, SEEK_SET) != 0) ok = false;
   }
-  if (ok) {
+  if (ok && metadataOnly) {
+    ok = zu_seek(file, seekStart + totalSize - 4, SEEK_SET) == 0;
+  }
+  if (ok && !metadataOnly) {
     ok = readGribSection3_BMS(file);
     if (ok && zu_seek(file, fileOffset3 + sectionSize3, SEEK_SET) != 0) ok = false;
   }
-  if (ok) {
+  if (ok && !metadataOnly) {
     ok = readGribSection4_BDS(file);
     if (ok && zu_seek(file, fileOffset4 + sectionSize4, SEEK_SET) != 0) ok = false;
   }

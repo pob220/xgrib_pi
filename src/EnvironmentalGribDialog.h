@@ -16,7 +16,7 @@
 
 class EnvironmentalGribDialog : public wxDialog {
 public:
-  using GribReadyCallback = std::function<void(const wxString&)>;
+  using GribReadyCallback = std::function<bool(const wxString&)>;
 
   explicit EnvironmentalGribDialog(wxWindow* parent,
                                    GribReadyCallback onGribReady = {});
@@ -88,7 +88,7 @@ private:
   void ConfigureSmokeTestFromEnvironment();
   void UpdateSelectedPathDisplays();
   void SaveSettings();
-  void TryOpenGeneratedGrib();
+  bool TryOpenGeneratedGrib();
   wxString BuildGenerateCommand();
   bool WriteGenerateJob(const wxString& job_path, wxString* error) const;
   bool BuildGenerateJobText(wxString* text, wxString* error) const;

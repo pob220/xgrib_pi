@@ -48,6 +48,7 @@
 #include "GribOpenRequest.h"
 #include <array>
 #include <algorithm>
+#include "GribDecodeLimits.h"
 #include "grib_pi.h"
 
 #ifdef __WXQT__
@@ -495,10 +496,9 @@ void grib_pi::UpdatePrefs(GribPreferencesDialog* Pref) {
       case 3:
         // rebuild current activefile with new parameters and rebuil data list
         // with current index
-        m_pGribCtrlBar->CreateActiveFileFromNames(
-            m_pGribCtrlBar->m_bGRIBActiveFile->GetFileNames());
-        m_pGribCtrlBar->PopulateComboDataList();
-        m_pGribCtrlBar->TimelineChanged();
+        if (m_pGribCtrlBar->m_bGRIBActiveFile)
+          m_pGribCtrlBar->OpenForecast(
+              m_pGribCtrlBar->m_bGRIBActiveFile->GetFileNames());
         break;
       case 2:
         // only rebuild  data list with current index and new timezone
@@ -832,6 +832,25 @@ void grib_pi::SetDialogFont(wxWindow* dialog, wxFont* font) {
   dialog->Refresh();
 }
 
+std::size_t grib_pi::AvailableForecastBytes() {
+  std::erase_if(m_forecasts, [](const auto& handle) { return handle.expired(); });
+  std::size_t remaining = GRIB_MAX_READER_BYTES;
+  for (const auto& handle : m_forecasts) {
+    if (auto owner = handle.lock())
+      remaining -= std::min(remaining, owner->DecodedBytes());
+  }
+  return remaining;
+}
+
+void grib_pi::TrackForecast(const std::shared_ptr<GRIBFile>& forecast) {
+  m_forecasts.emplace_back(forecast);
+}
+
+wxString grib_pi::ForecastGridDetails() const {
+  const auto file = m_pGribCtrlBar ? m_pGribCtrlBar->m_bGRIBActiveFile : nullptr;
+  return file ? file->GridDetails() : wxString{};
+}
+
 void grib_pi::SetPluginMessage(wxString& message_id, wxString& message_body) {
   if (message_id == "GRIB_VALUES_REQUEST") {
     if (!m_pGribCtrlBar) OnToolbarToolCallback(-1);
@@ -939,6 +958,7 @@ void grib_pi::SetPluginMessage(wxString& message_id, wxString& message_body) {
       reply["Count"] = static_cast<int>(rows.size());
       reply["DecodedBytes"] = wxString::Format("%llu",
           static_cast<unsigned long long>(file->DecodedBytes()));
+      reply["ForecastGridDetails"] = file->GridDetails();
       reply["SetSize"] = static_cast<int>(sizeof(GribRecordSet));
       reply["GridSize"] = static_cast<int>(sizeof(GribRecord));
       reply["Fields"] = static_cast<int>(Idx_COUNT);
@@ -988,6 +1008,7 @@ void grib_pi::SetPluginMessage(wxString& message_id, wxString& message_body) {
     v["GribVersionMajor"] = xgrib::kGribProtocolVersionMajor;
     v["GribVersionMinor"] = xgrib::kGribProtocolVersionMinor;
     v["TimelineSetPtr"] = wxString::From8BitData(ptr);
+    v["ForecastGridDetails"] = set ? ForecastGridDetails() : wxString{};
 
     wxJSONWriter w;
     wxString out;
@@ -1018,7 +1039,10 @@ void grib_pi::SetPluginMessage(wxString& message_id, wxString& message_body) {
     std::array<bool, GribOverlaySettings::GEO_ALTITUDE> plots;
     std::copy(std::begin(m_pGribCtrlBar->m_bDataPlot),
               std::end(m_pGribCtrlBar->m_bDataPlot), plots.begin());
-    m_pGribCtrlBar->OpenFileFromJSON(message_body);
+    // A legacy request can load a file into an already-created viewer
+    // without bringing it to the front. A failed load applies no settings.
+    if (!request.file.empty() && wxFileExists(request.file) &&
+        !m_pGribCtrlBar->OpenFileFromJSON(message_body)) return;
     // OpenFile normally enables available layers when every layer is off.
     // Repeating a display request must respect deliberate layer choices.
     // A different file keeps the normal fallback if none of the previously

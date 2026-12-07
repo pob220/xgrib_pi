@@ -2513,8 +2513,10 @@ void EnvironmentalGribDialog::FinishCommand(long exit_code, bool launched,
       message += "\n\nCoverage note:\n" + timeCoverage["message"].AsString() +
                  "\n" + timeCoverage["coverageSummary"].AsString();
     if (m_openAfter->GetValue()) {
-      TryOpenGeneratedGrib();
-      message += "\n\nThe generated file was opened in xGRIB.";
+      if (TryOpenGeneratedGrib())
+        message += "\n\nThe generated file was opened in xGRIB.";
+      else
+        message += "\n\nThe GRIB was saved. Check xGRIB for its load status.";
     } else {
       message +=
           "\n\nUse Open GRIB in xGRIB to display this file. It is already a "
@@ -2583,17 +2585,19 @@ void EnvironmentalGribDialog::SetBusy(bool busy) {
   UpdateProviderUi();
 }
 
-void EnvironmentalGribDialog::TryOpenGeneratedGrib() {
+bool EnvironmentalGribDialog::TryOpenGeneratedGrib() {
   wxString path = OutputPath();
   if (!wxFileName::FileExists(path)) {
     AppendLog("Generated GRIB does not exist; it cannot be opened.");
-    return;
+    return false;
   }
   if (m_onGribReady) {
-    m_onGribReady(path);
-    AppendLog("Opened generated GRIB in xGRIB: " + path);
-    wxLogMessage("xGRIB: opened generated GRIB: %s", path);
-    return;
+    const bool opened = m_onGribReady(path);
+    if (opened)
+      AppendLog(_("Opened generated GRIB in xGRIB: ") + path);
+    else
+      AppendLog(_("The GRIB was generated and saved, but xGRIB could not load it: ") + path);
+    return opened;
   }
 
   // Retain the standard GRIB message as a compatibility fallback for builds
@@ -2601,6 +2605,7 @@ void EnvironmentalGribDialog::TryOpenGeneratedGrib() {
   const wxString body = "{\"grib_file\":\"" + JsonEscape(path) + "\"}";
   SendPluginMessage("GRIB_APPLY_JSON_CONFIG", body);
   AppendLog("Requested GRIB open through plugin messaging: " + path);
+  return false;
 }
 
 bool EnvironmentalGribDialog::BuildGenerateJobText(wxString* text,

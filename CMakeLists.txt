@@ -68,14 +68,14 @@ set(PACKAGE_CONTACT "Paul")
 set(PACKAGE "xgrib_pi")
 set(SHORT_DESCRIPTION "Display, download, and generate environmental GRIB files.")
 set(LONG_DESCRIPTION
-    "xGRIB 0.5.2 can share its loaded forecast with compatible Weather Routing versions. A catalogue-installable GRIB viewer with integrated generation of combined weather, wave, and current GRIB files using an isolated native helper. Disable bundled GRIB before enabling xGRIB, then restart OpenCPN. Requires OpenCPN with plugin API 1.21 and a matching platform package."
+    "xGRIB converts supported Lambert conformal forecasts for chart display and sharing with compatible Weather Routing versions. A catalogue-installable GRIB viewer with integrated generation of combined weather, wave, and current GRIB files using an isolated native helper. Disable bundled GRIB before enabling xGRIB, then restart OpenCPN. Requires OpenCPN with plugin API 1.21 and a matching platform package."
 )
 
 set(VERSION_MAJOR "0")
 set(VERSION_MINOR "5")
-set(VERSION_PATCH "2")
+set(VERSION_PATCH "3")
 set(VERSION_TWEAK "0")
-set(VERSION_DATE "05/12/2026") # DD/MM/YYYY format
+set(VERSION_DATE "07/12/2026") # DD/MM/YYYY format
 set(OCPN_MIN_VERSION "ov511")
 
 set(OCPN_API_VERSION_MAJOR "1")
@@ -236,6 +236,7 @@ set(SRCS
     src/GribReader.cpp
     src/GribRecord.cpp
     src/GribV1Record.cpp
+    src/LambertGrid.cpp
     src/GribV2Record.cpp
     src/zuFile.cpp
     src/IsoLine.cpp
@@ -822,7 +823,8 @@ if (NOT OCPN_FLATPAK_CONFIG)
       test/XgribReaderIntegrationTests.cpp
       src/GribVectorPolicy.cpp
       src/GribReader.cpp src/GribRecord.cpp src/GribV1Record.cpp
-      src/GribV2Record.cpp src/zuFile.cpp)
+      src/LambertGrid.cpp
+    src/GribV2Record.cpp src/zuFile.cpp)
     target_include_directories(xgrib_reader_integration_tests PRIVATE
       ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(xgrib_reader_integration_tests PRIVATE

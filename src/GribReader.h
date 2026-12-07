@@ -35,6 +35,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define GRIBREADER_H
 
 
+#include <wx/arrstr.h>
 #include <wx/string.h>
 #include <iostream>
 #include <cmath>
@@ -55,6 +56,12 @@ public:
   ~GribReader();
 
   void openFile(const wxString fname);
+  void OpenFiles(const wxArrayString& names, std::size_t budget, bool newestFile);
+  const wxArrayString& OpenedFiles() const { return openedFiles; }
+  const wxString& GridDetails() const { return gridDetails; }
+  const wxString& LoadError() const { return loadError; }
+  const wxString& LoadWarning() const { return loadWarning; }
+  std::size_t PlannedPeakBytes() const { return plannedPeakBytes; }
   bool isOk() { return ok; }
   bool isResourceLimitExceeded() const { return resourceLimitExceeded; }
   std::size_t RetainedBytes() const { return retainedBytes; }
@@ -127,19 +134,22 @@ public:
 private:
   bool ok;
   wxString fileName;
-  ZUFILE *file;
   long fileSize;
   //        double    hoursBetweenRecords;
   int dewpointDataStatus;
   std::size_t retainedBytes;
   bool resourceLimitExceeded;
+  std::size_t byteBudget{};
+  std::size_t plannedPeakBytes{};
+  wxArrayString openedFiles;
+  wxString loadError, loadWarning, gridDetails;
+  bool RequireRecordSpace(const GribRecord& record);
 
   std::map<std::string, std::vector<GribRecord *> *> mapGribRecords;
 
   bool storeRecordInMap(GribRecord *rec);
 
-  void readGribFileContent();
-  void readAllGribRecords();
+  void FinishRecords();
   void createListDates();
   double computeHoursBeetweenGribRecords();
   std::set<time_t> setAllDates;

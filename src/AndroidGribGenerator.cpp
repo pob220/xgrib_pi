@@ -843,7 +843,12 @@ struct AndroidGribGeneratorDialog::Impl {
             result.inspection["first_valid_time"].asString() + " to " +
             result.inspection["last_valid_time"].asString() +
             ". Individual fields can have shorter coverage."));
-      if (!closeWhenFinished && open->isChecked() && ready) ready(wxString::FromUTF8(result.output.string().c_str()));
+      if (!closeWhenFinished && open->isChecked() && ready &&
+          !ready(wxString::FromUTF8(result.output.string().c_str()))) {
+        const auto message = QStringLiteral("The GRIB was saved but could not be loaded.");
+        status->setText(message);
+        log->appendPlainText(message);
+      }
       // Keep repeated jobs convenient without ever overwriting a previous GRIB.
       fields["filename"]->setText("xgrib_" + QDateTime::currentDateTimeUtc().toString("yyyyMMdd_HHmmss") + ".grb2");
     } catch (const eg::CopernicusAuthenticationError& error) {

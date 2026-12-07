@@ -19,7 +19,8 @@ set(required_patterns
   "env\\.env\\[\"ECCODES_DEFINITION_PATH\"\\]"
   "env\\.env\\[\"ECCODES_SAMPLES_PATH\"\\]"
   "env\\.env\\[\"PROJ_DATA\"\\]"
-  "xGRIB: opened generated GRIB: %s"
+  "const bool opened = m_onGribReady\\(path\\)"
+  "The GRIB was generated and saved, but xGRIB could not load it"
   "packaged\\.SetFullName\\(\"environmental-grib\\.exe\"\\)")
 
 foreach(pattern IN LISTS required_patterns)

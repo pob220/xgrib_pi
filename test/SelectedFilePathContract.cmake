@@ -1,14 +1,11 @@
 file(READ "${SOURCE_FILE}" source)
 
-set(selection_contract
-  "dialog->GetPaths(m_file_names);\n    if (!m_file_names.IsEmpty()) {\n      SetTitle(_(\"File: \") + m_file_names[0]);\n      Update();\n    }\n    OpenFile();")
-string(FIND "${source}" "${selection_contract}" selection_contract_index)
-if(selection_contract_index EQUAL -1)
-  message(FATAL_ERROR
-    "Selected GRIB path must be displayed before the file is loaded")
+if(NOT source MATCHES "dialog->GetPaths\\(paths\\)" OR
+   NOT source MATCHES "if \\(OpenForecast\\(paths\\)\\)")
+  message(FATAL_ERROR "File picker must stage the selection before loading")
 endif()
 
-if(NOT source MATCHES "title.Append\\(fn.GetFullPath\\(\\)\\);")
+if(NOT source MATCHES "title \\+= fn.GetFullPath\\(\\);")
   message(FATAL_ERROR
     "Loaded GRIB title must retain the selected file's full path")
 endif()
