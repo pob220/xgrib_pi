@@ -85,6 +85,57 @@ double NormalizeLongitude(double value) {
   return normalized - 180.0;
 }
 
+void TestMixedLatitudeScan(const wxString& path) {
+  GribReader reader(path);
+  Expect(reader.isOk() && reader.getNumberOfDates() == 2 &&
+             reader.getTotalNumberOfGribRecords() == 6,
+         "mixed-scan forecast exposes all six fields");
+  const auto& dates = reader.getListDates();
+  const auto first = *dates.begin(), second = *dates.rbegin();
+  Expect(second - first == 6 * 3600, "scan change across six forecast hours");
+  const auto check = [](const GribRecord* record, int step) {
+    Expect(record && record->getNi() == 3 && record->getNj() == 4,
+           "mixed-scan grid dimensions");
+    Expect(record->getY(0) == 30 && record->getY(3) == 33,
+           "latitude scan normalized at load");
+    for (int row = 0; row < 4; ++row) {
+      for (int column = 0; column < 3; ++column) {
+        const bool missing = (row == 2 && column == 1) || (row == 3 && column == 0);
+        Expect(record->hasValue(column, row) == !missing,
+               "bitmap follows the physical grid point in both scan layouts");
+        const double expected = missing ? GRIB_NOTDEF :
+            record->getDataType() == GRB_PRESSURE ? 101000 + 10 * row + column + 120 * step :
+            record->getDataType() == GRB_WIND_VX ? 8 + row + column + 4 * step : 0;
+        Expect(std::abs(record->getValue(column, row) - expected) < 1e-8,
+               "scan normalization preserves values at every coordinate");
+      }
+    }
+  };
+  const auto wind = [&](int field, time_t time) {
+    return reader.getGribRecord(field, LV_ABOV_GND, 10, time);
+  };
+  const auto pressure = [&](time_t time) {
+    return reader.getGribRecord(GRB_PRESSURE, LV_MSL, 0, time);
+  };
+  for (int step = 0; step < 2; ++step) {
+    const auto time = step == 0 ? first : second;
+    check(wind(GRB_WIND_VX, time), step);
+    check(wind(GRB_WIND_VY, time), step);
+    check(pressure(time), step);
+  }
+  GribRecord* v = nullptr;
+  const std::unique_ptr<GribRecord> u(GribRecord::Interpolated2DRecord(
+      v, *wind(GRB_WIND_VX, first), *wind(GRB_WIND_VY, first),
+      *wind(GRB_WIND_VX, second), *wind(GRB_WIND_VY, second), 0.5));
+  const std::unique_ptr<GribRecord> north(v);
+  Expect(u && north && u->getValue(2, 0) == 12 && north->getValue(2, 0) == 0,
+         "intermediate wind across the latitude scan change");
+  const std::unique_ptr<GribRecord> msl(
+      GribRecord::InterpolatedRecord(*pressure(first), *pressure(second), 0.5));
+  Expect(msl && msl->getValue(2, 1) == 101072 && !msl->hasValue(1, 2),
+         "intermediate pressure and missing cell across the latitude scan change");
+}
+
 void TestLambert(const wxString& path, bool multiTime) {
   constexpr std::size_t budget = 512 * 1024 * 1024;
   GribReader reader(path);
@@ -221,6 +272,10 @@ void TestCompressed(const std::string& path) {
 
 int main(int argc, char** argv) {
   JasperRuntime jasper;
+  if (argc == 3 && std::string(argv[2]) == "--mixed-latitude-scan") {
+    TestMixedLatitudeScan(wxString::FromUTF8(argv[1]));
+    return 0;
+  }
   if (argc == 3 && std::string(argv[2]) == "--compressed") {
     TestCompressed(argv[1]);
     return 0;

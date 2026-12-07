@@ -73,7 +73,7 @@ set(LONG_DESCRIPTION
 
 set(VERSION_MAJOR "0")
 set(VERSION_MINOR "5")
-set(VERSION_PATCH "3")
+set(VERSION_PATCH "4")
 set(VERSION_TWEAK "0")
 set(VERSION_DATE "07/12/2026") # DD/MM/YYYY format
 set(OCPN_MIN_VERSION "ov511")
@@ -841,6 +841,10 @@ if (NOT OCPN_FLATPAK_CONFIG)
       COMMAND xgrib_reader_integration_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/hardening/farallon-ccsds.grb2
         --ccsds)
+    add_test(NAME xgrib_reader_mixed_latitude_scan
+      COMMAND xgrib_reader_integration_tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/mixed-latitude-scan.grb2
+        --mixed-latitude-scan)
     add_test(NAME xgrib_reader_truncated_ccsds
       COMMAND xgrib_reader_integration_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/hardening/farallon-ccsds-truncated.grb2

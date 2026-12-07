@@ -406,6 +406,36 @@ GribRecord::~GribRecord() {
 //-------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------
 
+void GribRecord::NormalizeLatitudeScan() {
+  if (!validGrid() || Dj >= 0) return;
+  if (hasBMS && (!BMSbits || BMSsize < (dataCount() + 7) / 8)) return;
+
+  // Both decoders store values in rows. The bitmap retains the file's
+  // original row- or column-adjacent layout.
+  for (unsigned row = 0; row < Nj / 2; ++row) {
+    const unsigned opposite = Nj - 1 - row;
+    auto* first = data + std::size_t(row) * Ni;
+    std::swap_ranges(first, first + Ni, data + std::size_t(opposite) * Ni);
+    if (!hasBMS) continue;
+    for (unsigned column = 0; column < Ni; ++column) {
+      const std::size_t a = isAdjacentI ? std::size_t(row) * Ni + column
+                                       : std::size_t(column) * Nj + row;
+      const std::size_t b = isAdjacentI ? std::size_t(opposite) * Ni + column
+                                       : std::size_t(column) * Nj + opposite;
+      const auto aMask = 128u >> (a % 8);
+      const auto bMask = 128u >> (b % 8);
+      if (bool(BMSbits[a / 8] & aMask) != bool(BMSbits[b / 8] & bMask)) {
+        BMSbits[a / 8] ^= aMask;
+        BMSbits[b / 8] ^= bMask;
+      }
+    }
+  }
+  std::swap(La1, La2);
+  Dj = -Dj;
+  scanFlags |= 0x40;
+  isScanJpositive = true;
+}
+
 bool GribRecord::GetInterpolatedParameters(
     const GribRecord &rec1, const GribRecord &rec2, double &La1, double &Lo1,
     double &La2, double &Lo2, double &Di, double &Dj, int &im1, int &jm1,

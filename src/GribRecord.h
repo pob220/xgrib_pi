@@ -207,6 +207,9 @@ public:
   /** Swap helper */
   void swap(GribRecord& other) noexcept;
 
+  // Put decoded rows in south-to-north order without changing their locations.
+  void NormalizeLatitudeScan();
+
   /**
    * Creates a new GribRecord by temporally interpolating between two time
    * points.

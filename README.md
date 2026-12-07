@@ -10,6 +10,13 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
+### New in 0.5.4
+
+xGRIB can interpolate forecasts whose latitude rows are stored in different
+orders across forecast times or wind components. Grid values and missing
+cells stay at their original coordinates. The corrected grids are used for
+chart display and shared with Weather Routing.
+
 ### New in 0.5.3
 
 xGRIB reads supported Lambert conformal GRIB2 forecasts, including NOAA HRRR.

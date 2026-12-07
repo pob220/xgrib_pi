@@ -421,6 +421,21 @@ void GribReader::copyMissingWaveRecords() {
 
 //---------------------------------------------------------------------------------
 void GribReader::FinishRecords() {
+  // Keep a uniform forecast in its original order. Mixed scans must agree
+  // before derived fields, the timeline or shared forecast grids use them.
+  bool northward = false;
+  bool southward = false;
+  for (const auto& entry : mapGribRecords) {
+    for (const auto* record : *entry.second) {
+      northward |= record->getDj() > 0;
+      southward |= record->getDj() < 0;
+    }
+    if (northward && southward) break;
+  }
+  if (northward && southward) {
+    for (const auto& entry : mapGribRecords)
+      for (auto* record : *entry.second) record->NormalizeLatitudeScan();
+  }
   createListDates();
   if (resourceLimitExceeded) return;
   //    hoursBetweenRecords = computeHoursBeetweenGribRecords();
