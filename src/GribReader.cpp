@@ -946,7 +946,7 @@ void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
     resourceLimitExceeded = true;
     ok = false;
     loadError = plannedPeakBytes
-        ? wxString::Format(_("The new GRIB needs approximately %.0f MiB to load, but %.0f MiB is available in the forecast memory budget."),
+        ? wxString::Format(_("The new GRIB needs approximately %.0f MiB to load, but %.0f MiB remains within xGRIB's forecast limit."),
                            plannedPeakBytes / 1048576.0, budget / 1048576.0)
         : _("The new GRIB exceeds the available forecast memory budget.");
   }

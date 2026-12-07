@@ -49,6 +49,7 @@
 #include <array>
 #include <algorithm>
 #include "GribDecodeLimits.h"
+#include "SystemMemory.h"
 #include "grib_pi.h"
 
 #ifdef __WXQT__
@@ -835,11 +836,15 @@ void grib_pi::SetDialogFont(wxWindow* dialog, wxFont* font) {
 std::size_t grib_pi::AvailableForecastBytes() {
   std::erase_if(m_forecasts, [](const auto& handle) { return handle.expired(); });
   std::size_t remaining = GRIB_MAX_READER_BYTES;
+  if (sizeof(void*) >= 8 && !m_forecasts.empty()) {
+    remaining = grib_decode::ForecastAggregateLimit(
+        xgrib::AvailablePhysicalMemoryBytes(), true);
+  }
   for (const auto& handle : m_forecasts) {
     if (auto owner = handle.lock())
       remaining -= std::min(remaining, owner->DecodedBytes());
   }
-  return remaining;
+  return std::min<std::size_t>(remaining, GRIB_MAX_READER_BYTES);
 }
 
 void grib_pi::TrackForecast(const std::shared_ptr<GRIBFile>& forecast) {

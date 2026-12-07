@@ -2,6 +2,7 @@
 #ifndef GRIB_DECODE_LIMITS_H
 #define GRIB_DECODE_LIMITS_H
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <climits>
@@ -28,6 +29,16 @@
 
 namespace grib_decode {
 struct BudgetExceeded {};
+
+// Keep the individual forecast limit. On a 64-bit system with spare RAM, the
+// active and leased forecasts can overlap a new load within a bounded total.
+constexpr std::size_t ForecastAggregateLimit(std::uint64_t available,
+                                            bool allowOverlap) {
+  constexpr std::size_t limit = GRIB_MAX_READER_BYTES;
+  if (!allowOverlap || available <= limit) return limit;
+  const auto additional = std::min<std::uint64_t>(limit, (available - limit) / 4);
+  return limit + static_cast<std::size_t>(additional);
+}
 
 inline std::uint32_t u32(const unsigned char* b) {
   return (std::uint32_t(b[0]) << 24) | (std::uint32_t(b[1]) << 16) |

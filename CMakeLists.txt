@@ -224,6 +224,7 @@ set(SRCS
     src/WorldGribModels.cpp
     src/XgribPaths.cpp
     src/XgribPluginPolicy.cpp
+    src/SystemMemory.cpp
     src/CursorData.cpp
     src/GribSettingsDialog.cpp
     src/GribRequestDialog.cpp
@@ -263,6 +264,7 @@ set(HDRS
     src/TimeZoneDisplay.h
     src/XgribPaths.h
     src/XgribPluginPolicy.h
+    src/SystemMemory.h
     src/CursorData.h
     src/GribSettingsDialog.h
     src/GribRequestDialog.h

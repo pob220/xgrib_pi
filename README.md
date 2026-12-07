@@ -17,6 +17,9 @@ orders across forecast times or wind components. Grid values and missing
 cells stay at their original coordinates. The corrected grids are used for
 chart display and shared with Weather Routing.
 
+On 64-bit systems with available memory, xGRIB can load a replacement
+forecast while the open forecast and any routes using it stay available.
+
 ### New in 0.5.3
 
 xGRIB reads supported Lambert conformal GRIB2 forecasts, including NOAA HRRR.

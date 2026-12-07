@@ -10,6 +10,7 @@
 #include "XgribPluginPolicy.h"
 #include "GribVectorPolicy.h"
 #include "GribOpenRequest.h"
+#include "GribDecodeLimits.h"
 
 namespace {
 
@@ -24,6 +25,18 @@ void Expect(bool condition, const char* message) {
 int main() {
   wxInitializer initializer;
   Expect(initializer.IsOk(), "wxWidgets must initialize for config tests");
+
+  constexpr std::uint64_t mib = 1024 * 1024;
+  using grib_decode::ForecastAggregateLimit;
+  Expect(ForecastAggregateLimit(8 * 1024 * mib, false) == 512 * mib,
+         "constrained devices retain the existing aggregate forecast limit");
+  Expect(ForecastAggregateLimit(0, true) == 512 * mib &&
+             ForecastAggregateLimit(244 * mib, true) == 512 * mib,
+         "unknown or low memory grants no extra headroom");
+  Expect(ForecastAggregateLimit(1024 * mib, true) == 640 * mib,
+         "overlapping loads receive a fraction of measured headroom");
+  Expect(ForecastAggregateLimit(42 * 1024 * mib, true) == 1024 * mib,
+         "desktop aggregate limit remains bounded even with ample memory");
 
   wxStringInputStream emptyConfig("");
   wxFileConfig config(emptyConfig);
