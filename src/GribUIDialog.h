@@ -242,6 +242,7 @@ public:
   void SetViewPortWithFocus(PlugIn_ViewPort *vp);
   void SetDataBackGroundColor();
   void SetTimeLineMax(bool SetValue);
+  void UpdateForecastControls();
   void SetCursorLatLon(double lat, double lon);
   /**
    * Schedules an update of the GRIB data values display at current cursor

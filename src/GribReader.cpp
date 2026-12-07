@@ -218,7 +218,8 @@ private:
     if (!previousV2) {
       auto record = std::make_unique<GribV1Record>(file, id, inventory);
       if (record->isOk()) return record;
-      if (record->isEof() && zu_tell(file) == start) { finished = true; return {}; }
+      // GRIB1 also sets EOF and rewinds when it sees a GRIB2 header.
+      if (zu_seek(file, start, SEEK_SET) != 0) return record;
     }
     auto record = std::make_unique<GribV2Record>(file, id, inventory, budget);
     if (record->isOk()) {

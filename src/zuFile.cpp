@@ -130,9 +130,11 @@ int zu_read(ZUFILE* f, void* buf, long len) {
       if (count < 0) { f->ok = 0; return -1; }
       break;
     case ZU_COMPRESS_BZIP: {
+      if (f->bzip_eof) return 0;
       int error;
       count = BZ2_bzRead(&error, static_cast<BZFILE*>(f->zfile), buf, static_cast<int>(len));
       if (error != BZ_OK && error != BZ_STREAM_END) { f->ok = 0; return -1; }
+      f->bzip_eof = error == BZ_STREAM_END;
       break;
     }
     default: return -1;
@@ -196,6 +198,7 @@ int zu_seek(ZUFILE* f, long offset, int whence) {
         if (error != BZ_OK || !f->zfile) { f->ok = 0; return -1; }
         f->pos = 0;
         f->ok = 1;
+        f->bzip_eof = 0;
       }
       return zu_bzSeekForward(f, static_cast<unsigned long>(offset - f->pos));
   }

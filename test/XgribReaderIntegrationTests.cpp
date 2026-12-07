@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -165,10 +166,65 @@ void TestLambert(const wxString& path, bool multiTime) {
   }
 }
 
+void TestCompressed(const std::string& path) {
+  std::ifstream stream(path, std::ios::binary);
+  std::string contents((std::istreambuf_iterator<char>(stream)), {});
+  Expect(!contents.empty(), "compressed compatibility input");
+  GribReader original(wxString::FromUTF8(path));
+  Expect(original.isOk() && original.getTotalNumberOfGribRecords() > 0,
+         "uncompressed compatibility input");
+  for (bool gzip : {true, false}) {
+    // The filename deliberately has no compression suffix.
+    const auto name = gzip ? "reader-gzip.grb" : "reader-bzip2.grb";
+    if (gzip) {
+      gzFile archive = gzopen(name, "wb");
+      Expect(archive && gzwrite(archive, contents.data(), contents.size()) ==
+                            static_cast<int>(contents.size()), "write gzip fixture");
+      Expect(gzclose(archive) == Z_OK, "close gzip fixture");
+    } else {
+      std::string compressed(contents.size() + contents.size() / 100 + 601, '\0');
+      auto length = static_cast<unsigned int>(compressed.size());
+      Expect(BZ2_bzBuffToBuffCompress(compressed.data(), &length,
+                                        contents.data(),
+                                        contents.size(), 9, 0, 30) == BZ_OK,
+             "compress bzip2 fixture");
+      std::ofstream output(name, std::ios::binary);
+      output.write(compressed.data(), length);
+      output.close();
+      Expect(bool(output), "write bzip2 fixture");
+    }
+    GribReader decoded(wxString::FromUTF8(name));
+    std::filesystem::remove(name);
+    Expect(decoded.isOk() && decoded.getNumberOfDates() == original.getNumberOfDates() &&
+               decoded.getTotalNumberOfGribRecords() == original.getTotalNumberOfGribRecords(),
+           "compressed forecast retains all dates and records");
+    for (const auto& [key, records] : *original.getGribMap()) {
+      const auto found = decoded.getGribMap()->find(key);
+      Expect(found != decoded.getGribMap()->end() && found->second->size() == records->size(),
+             "compressed field and multiplicity match");
+      for (std::size_t i = 0; i < records->size(); ++i) {
+        const auto* expected = records->at(i);
+        const auto* actual = found->second->at(i);
+        Expect(actual->getRecordCurrentDate() == expected->getRecordCurrentDate() &&
+                   actual->getNi() == expected->getNi() && actual->getNj() == expected->getNj(),
+               "compressed field date and dimensions match");
+        for (int y = 0; y < expected->getNj(); ++y)
+          for (int x = 0; x < expected->getNi(); ++x)
+            Expect(actual->getValue(x, y) == expected->getValue(x, y),
+                   "compressed field values match");
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   JasperRuntime jasper;
+  if (argc == 3 && std::string(argv[2]) == "--compressed") {
+    TestCompressed(argv[1]);
+    return 0;
+  }
   if (argc == 3 && (std::string(argv[2]) == "--lambert" ||
                     std::string(argv[2]) == "--lambert-48")) {
     TestLambert(wxString::FromUTF8(argv[1]), std::string(argv[2]) == "--lambert-48");

@@ -200,6 +200,7 @@ GRIBUICtrlBar::GRIBUICtrlBar(wxWindow* parent, wxWindowID id,
   pReq_Dialog = nullptr;
   m_bGRIBActiveFile = nullptr;
   m_pTimelineSet = nullptr;
+  m_TimeLineHours = 0;
   m_gCursorData = nullptr;
   m_gGRIBUICData = nullptr;
   m_gtk_started = false;
@@ -320,6 +321,9 @@ GRIBUICtrlBar::GRIBUICtrlBar(wxWindow* parent, wxWindowID id,
   androidContent->SetMinSize(wxSize(0, -1));
 #endif
 
+  m_cRecordForecast->Clear();
+  SetTitle(_("No valid GRIB file"));
+  UpdateForecastControls();
   this->SetSizer(m_fgCtrlBarSizer);
   this->Layout();
   m_fgCtrlBarSizer->Fit(this);
@@ -789,24 +793,7 @@ bool GRIBUICtrlBar::OpenForecast(const wxArrayString& names, bool newestFile) {
     }
   m_Altitude = 0;  // set altitude at std
 
-  // enable buttons according with file contents to ovoid crashes
-#ifdef __OCPN__ANDROID__
-  if (m_bpSettings) m_bpSettings->Enable(true);
-  bool settingsEnabled = true;
-#else
-  bool settingsEnabled = m_pTimelineSet != nullptr;
-  if (m_bpSettings) m_bpSettings->Enable(settingsEnabled);
-#endif
-  if (m_actionSettingsButton) m_actionSettingsButton->Enable(settingsEnabled);
-  m_bpZoomToCenter->Enable(m_pTimelineSet != nullptr);
-
-  m_sTimeline->Enable(m_pTimelineSet != nullptr && m_TimeLineHours);
-  m_bpPlay->Enable(m_pTimelineSet != nullptr && m_TimeLineHours);
-
-  m_bpPrev->Enable(m_pTimelineSet != nullptr && m_TimeLineHours);
-  m_bpNext->Enable(m_pTimelineSet != nullptr && m_TimeLineHours);
-  m_bpNow->Enable(m_pTimelineSet != nullptr && m_TimeLineHours);
-
+  UpdateForecastControls();
   SetCanvasContextMenuItemViz(pPlugIn->m_MenuItem, m_TimeLineHours != 0);
 
   //  Try to verify that there will be at least one parameter in the GRIB file
@@ -2377,6 +2364,25 @@ void GRIBUICtrlBar::SetGribTimelineRecordSet(
   if (!pPlugIn->GetGRIBOverlayFactory()) return;
 
   pPlugIn->GetGRIBOverlayFactory()->SetGribTimelineRecordSet(m_pTimelineSet);
+}
+
+void GRIBUICtrlBar::UpdateForecastControls() {
+  const bool hasForecast = m_pTimelineSet != nullptr;
+  const bool hasTimeline = hasForecast && m_TimeLineHours;
+#ifdef __OCPN__ANDROID__
+  const bool settingsEnabled = true;
+  m_androidForecast->Enable(hasForecast);
+#else
+  const bool settingsEnabled = hasForecast;
+#endif
+  if (m_bpSettings) m_bpSettings->Enable(settingsEnabled);
+  m_actionSettingsButton->Enable(settingsEnabled);
+  m_bpZoomToCenter->Enable(hasForecast);
+  m_sTimeline->Enable(hasTimeline);
+  m_bpPlay->Enable(hasTimeline);
+  m_bpPrev->Enable(hasTimeline);
+  m_bpNext->Enable(hasTimeline);
+  m_bpNow->Enable(hasTimeline);
 }
 
 void GRIBUICtrlBar::SetTimeLineMax(bool SetValue) {

@@ -889,6 +889,11 @@ if (NOT OCPN_FLATPAK_CONFIG)
         --combined)
     set_tests_properties(xgrib_combined_reader_integration_tests PROPERTIES
       FIXTURES_REQUIRED environmental_grib_combined_fixture)
+    add_test(NAME xgrib_compressed_reader_tests
+      COMMAND xgrib_reader_integration_tests ${XGRIB_COMBINED_TEST_GRIB}
+        --compressed)
+    set_tests_properties(xgrib_compressed_reader_tests PROPERTIES
+        FIXTURES_REQUIRED environmental_grib_combined_fixture)
     if(NOT XGRIB_EXTERNAL_GENERATOR_DIR)
       add_test(NAME xgrib_combined_all_data_reader_tests
         COMMAND xgrib_reader_integration_tests

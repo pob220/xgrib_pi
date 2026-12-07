@@ -63,6 +63,7 @@ extern "C" {
 typedef struct {
   int type;
   int ok;
+  int bzip_eof;
   char* fname;
   long pos;
 
