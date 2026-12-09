@@ -10,6 +10,14 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
+### New in 0.5.8
+
+ICON-EU generation uses the new DWD Open Data feed. Native triangular-grid
+forecasts are converted to a regular latitude/longitude grid over the
+selected area for chart display and routing. If a download is saved but
+cannot open, the message identifies the saved file and its size on disk.
+Memory refusals also show the forecast load estimate and budget.
+
 ### New in 0.5.7
 
 Lambert forecasts keep their preferred grid spacing when it fits the available

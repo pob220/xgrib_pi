@@ -294,7 +294,7 @@ private:
   void DisconnectDownloadEvents();
   void CancelDownload();
   bool DownloadFile(const wxString& url, const wxString& path);
-  void OpenDownloadedGrib(const wxString& path);
+  void OpenDownloadedGrib(const wxString& path, wxStaticText* status);
 
   // Xygrib internal methods
   void InitializeXygribDialog();

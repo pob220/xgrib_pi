@@ -224,7 +224,8 @@ public:
   GribTimelineRecordSet *GetTimeLineRecordSet(wxDateTime time);
   void StopPlayBack();
   void TimelineChanged();
-  bool OpenForecast(const wxArrayString& names, bool newestFile = false);
+  bool OpenForecast(const wxArrayString& names, bool newestFile = false,
+                    bool justSaved = false);
   void PopulateComboDataList();
   /**
    * Persist control-bar state while the OpenCPN configuration object is known

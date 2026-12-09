@@ -679,7 +679,8 @@ void GRIBUICtrlBar::OpenFile(bool newestFile) {
   OpenForecast(m_file_names, newestFile);
 }
 
-bool GRIBUICtrlBar::OpenForecast(const wxArrayString& names, bool newestFile) {
+bool GRIBUICtrlBar::OpenForecast(const wxArrayString& names, bool newestFile,
+                                 bool justSaved) {
   auto paths = names;
   if (newestFile || paths.empty()) {
     paths = GetFilesInDirectory();
@@ -710,6 +711,15 @@ bool GRIBUICtrlBar::OpenForecast(const wxArrayString& names, bool newestFile) {
   }
   if (!error.empty()) {
     replacement.reset();
+    if (justSaved) {
+      const wxFileName saved(paths[0]);
+      const auto size = saved.GetSize();
+      const auto summary = size == wxInvalidSize
+          ? wxString::Format(_("GRIB file saved as %s."), saved.GetFullName())
+          : wxString::Format(_("GRIB file saved as %s (%.1f MiB on disk)."),
+                             saved.GetFullName(), size.ToDouble() / 1048576.0);
+      error.Prepend(summary + "\n\n");
+    }
     if (m_bGRIBActiveFile) error += "\n\n" + _("The previous forecast is still loaded.");
     wxLogMessage("xGRIB: %s", error);
     ShowForecastMessage(this, _("Unable to load GRIB"), error, true);
@@ -1672,7 +1682,7 @@ bool GRIBUICtrlBar::OpenGeneratedGrib(const wxString& path) {
   }
   wxArrayString paths;
   paths.Add(path);
-  if (!OpenForecast(paths)) return false;
+  if (!OpenForecast(paths, false, true)) return false;
   SetDialogsStyleSizePosition(true);
   UpdateTrackingControl();
   wxLogMessage("xGRIB: opened generated GRIB: %s", path);

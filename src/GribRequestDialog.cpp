@@ -615,11 +615,16 @@ bool GribRequestSetting::DownloadFile(const wxString& url, const wxString& path)
   return !m_canceled && m_bTransferSuccess;
 }
 
-void GribRequestSetting::OpenDownloadedGrib(const wxString& path) {
-  m_parent.m_grib_dir = wxFileName(path).GetPath();
-  m_parent.m_file_names.Clear();
-  m_parent.m_file_names.Add(path);
-  m_parent.OpenFile();
+void GribRequestSetting::OpenDownloadedGrib(const wxString& path,
+                                             wxStaticText* status) {
+  wxArrayString files;
+  files.Add(path);
+  if (!m_parent.OpenForecast(files, false, true)) {
+    status->SetLabelText(_("Download saved. GRIB could not be opened."));
+    status->Wrap(status->GetParent()->GetClientSize().x - 10);
+    status->GetParent()->Layout();
+    return;
+  }
   if (m_parent.pPlugIn && m_parent.pPlugIn->m_bZoomToCenterAtInit)
     m_parent.DoZoomToCenter();
   m_parent.SetDialogsStyleSizePosition(true);
@@ -742,7 +747,7 @@ void GribRequestSetting::OnWorldDownload(wxCommandEvent&) {
   m_downloadType = GribDownloadType::NONE;
   m_panelWorld->Layout();
   EnableDownloadButtons();
-  if (saved) OpenDownloadedGrib(destination);
+  if (saved) OpenDownloadedGrib(destination, m_staticTextInfo);
 }
 
 enum LocalSourceItem { SOURCE, AREA, GRIB };
@@ -962,7 +967,7 @@ void GribRequestSetting::OnDownloadLocal(wxCommandEvent&) {
   m_btnDownloadLocal->SetLabelText(_("Download"));
   m_downloadType = GribDownloadType::NONE;
   EnableDownloadButtons();
-  if (saved) OpenDownloadedGrib(destination);
+  if (saved) OpenDownloadedGrib(destination, m_stLocalDownloadInfo);
 }
 
 void GribRequestSetting::EnableDownloadButtons() {
@@ -2119,7 +2124,7 @@ void GribRequestSetting::OnXyGribDownloadButton(wxCommandEvent&) {
   m_xygribPanel->m_download_button->SetLabelText(_("Download"));
   m_downloadType = GribDownloadType::NONE;
   EnableDownloadButtons();
-  if (saved) OpenDownloadedGrib(destination);
+  if (saved) OpenDownloadedGrib(destination, m_xygribPanel->m_status_text);
 }
 
 /// @brief Handle action of changing atmospheric model selection.
