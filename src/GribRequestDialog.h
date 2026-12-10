@@ -241,6 +241,8 @@ private:
   void SetWorldModels(std::vector<xgrib::WorldGribModel> models,
                        const wxString& selectedId);
   void UpdateWorldForecastRange();
+  void SetWorldErrorDetails(const wxString& details);
+  void ShowWorldErrorDetails();
   void ReadLocalCatalog();
   void FillTreeCtrl(wxJSONValue &data);
   void ApplyRequestConfig(unsigned rs, unsigned it, unsigned tr);
@@ -342,6 +344,8 @@ private:
   bool m_bLocal_source_selected;
   GribDownloadType m_downloadType;
   std::vector<xgrib::WorldGribModel> m_worldModels;
+  wxButton* m_btnWorldErrorDetails;
+  wxString m_worldErrorDetails;
   /** Index of the canvas where the bounding box is drawn during manual zone
    * selection. */
   int m_boundingBoxCanvasIndex;

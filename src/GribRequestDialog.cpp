@@ -109,6 +109,14 @@ GribRequestSetting::GribRequestSetting(GRIBUICtrlBar &parent)
         "SMOC currents are generated using E.U. Copernicus Marine Service "
         "information (DOI 10.48670/moi-00016).</p>"
         "</font></body></html>"));
+  m_btnWorldErrorDetails = new wxButton(m_panelWorld, wxID_ANY, _("Details"));
+  m_btnDownloadWorld->GetContainingSizer()->Add(
+      m_btnWorldErrorDetails, 0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
+  m_btnWorldErrorDetails->Hide();
+  m_btnWorldErrorDetails->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+    ShowWorldErrorDetails();
+  });
+
   m_htmlInfoWin->SetBorders(10);
   m_htmlInfoWin->SetPage(
       "<html><body bgcolor="
@@ -658,6 +666,27 @@ void GribRequestSetting::OnWorldModelChoice(wxCommandEvent&) {
   UpdateWorldForecastRange();
 }
 
+void GribRequestSetting::SetWorldErrorDetails(const wxString& details) {
+  m_worldErrorDetails = details;
+  if (m_btnWorldErrorDetails->Show(!details.empty())) m_panelWorld->Layout();
+}
+
+void GribRequestSetting::ShowWorldErrorDetails() {
+  wxDialog dialog(this, wxID_ANY, _("Download error details"), wxDefaultPosition,
+                  wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  auto* layout = new wxBoxSizer(wxVERTICAL);
+  auto* text = new wxTextCtrl(
+      &dialog, wxID_ANY, m_worldErrorDetails, wxDefaultPosition,
+      dialog.FromDIP(wxSize(420, 140)),
+      wxTE_MULTILINE | wxTE_READONLY | wxTE_BESTWRAP);
+  layout->Add(text, 1, wxEXPAND | wxALL, dialog.FromDIP(8));
+  layout->Add(dialog.CreateStdDialogButtonSizer(wxOK), 0,
+              wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dialog.FromDIP(8));
+  dialog.SetSizerAndFit(layout);
+  dialog.CentreOnParent();
+  dialog.ShowModal();
+}
+
 void GribRequestSetting::OnUpdateWorldModels(wxCommandEvent&) {
   if (m_downloadType == GribDownloadType::WORLD_CATALOG) {
     CancelDownload();
@@ -668,6 +697,7 @@ void GribRequestSetting::OnUpdateWorldModels(wxCommandEvent&) {
   m_canceled = false;
   m_downloadType = GribDownloadType::WORLD_CATALOG;
   EnableDownloadButtons();
+  SetWorldErrorDetails(wxEmptyString);
   m_btnUpdateWorldModels->SetLabel(_("Cancel update"));
   m_staticTextInfo->SetLabelText(_("Downloading model list update..."));
 
@@ -717,6 +747,7 @@ void GribRequestSetting::OnWorldDownload(wxCommandEvent&) {
   m_canceled = false;
   m_downloadType = GribDownloadType::WORLD;
   EnableDownloadButtons();
+  SetWorldErrorDetails(wxEmptyString);
   m_btnDownloadWorld->SetLabel(_("Cancel"));
   m_staticTextInfo->SetLabelText(_("Preparing data on server..."));
 
@@ -734,14 +765,14 @@ void GribRequestSetting::OnWorldDownload(wxCommandEvent&) {
   } else {
     const auto reason = xgrib::WorldGribServerError(download.path);
     if (!reason.empty()) {
-      m_staticTextInfo->SetLabelText(
-          wxString::Format(_("Download failed: %s"), reason));
+      m_staticTextInfo->SetLabelText(_("Download failed"));
+      SetWorldErrorDetails(reason);
     } else {
       m_staticTextInfo->SetLabelText(received
           ? _("The server did not return a complete GRIB file.")
           : _("Download failed"));
+      m_staticTextInfo->Wrap(m_panelWorld->GetClientSize().x - 10);
     }
-    m_staticTextInfo->Wrap(m_panelWorld->GetClientSize().x - 10);
   }
   m_btnDownloadWorld->SetLabel(_("Download"));
   m_downloadType = GribDownloadType::NONE;

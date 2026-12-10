@@ -10,6 +10,11 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
+### New in 0.5.10
+
+World download failures show a short status. If the server supplies an error
+message, **Details** opens the complete, selectable text.
+
 ### xGRIB 0.5.9 and Weather Routing 1.50.7
 
 On 64-bit hosts with measurable memory, ordinary GRIBs can use more
