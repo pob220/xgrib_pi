@@ -832,15 +832,14 @@ void grib_pi::SetDialogFont(wxWindow* dialog, wxFont* font) {
   dialog->Refresh();
 }
 
-std::size_t grib_pi::AvailableForecastBytes() {
+xgrib::ForecastLoadLimits grib_pi::AvailableForecastMemory() {
   std::erase_if(m_forecasts, [](const auto& handle) { return handle.expired(); });
   std::uint64_t retainedBytes = 0;
   for (const auto& handle : m_forecasts) {
     if (auto owner = handle.lock())
       retainedBytes += owner->DecodedBytes();
   }
-  return xgrib::ForecastLoadBudget(xgrib::MeasureForecastMemoryHeadroom(),
-                                  retainedBytes);
+  return xgrib::ForecastLimits(xgrib::MeasureForecastMemoryHeadroom(), retainedBytes);
 }
 
 void grib_pi::TrackForecast(const std::shared_ptr<GRIBFile>& forecast) {

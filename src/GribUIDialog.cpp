@@ -688,13 +688,13 @@ bool GRIBUICtrlBar::OpenForecast(const wxArrayString& names, bool newestFile,
   }
   if (paths.empty()) return false;
 
-  const auto budget = pPlugIn->AvailableForecastBytes();
+  const auto limits = pPlugIn->AvailableForecastMemory();
   std::shared_ptr<GRIBFile> replacement;
   wxString error;
   try {
     replacement = std::make_shared<GRIBFile>(
         paths, pPlugIn->GetCopyFirstCumRec(), pPlugIn->GetCopyMissWaveRec(),
-        newestFile, budget);
+        newestFile, limits);
     if (!replacement->IsOK()) {
       error = replacement->GetLastMessage();
       if (error.empty()) error = _("The file contains no usable GRIB data.");
@@ -2506,9 +2506,9 @@ std::size_t GRIBFile::PlannedPeakBytes() const {
 }
 
 GRIBFile::GRIBFile(const wxArrayString& file_names, bool CumRec, bool WaveRec,
-                   bool newestFile, std::size_t budget)
+                   bool newestFile, xgrib::ForecastLoadLimits limits)
     : m_counter(++ID), m_bOK(false), m_pGribReader(std::make_unique<GribReader>()) {
-  m_pGribReader->OpenFiles(file_names, budget, newestFile);
+  m_pGribReader->OpenFiles(file_names, limits, newestFile);
   if (!m_pGribReader->isOk()) {
     m_last_message = m_pGribReader->LoadError();
     return;

@@ -23,6 +23,11 @@ struct ForecastMemoryHeadroom {
   std::uint64_t addressBytes{};
 };
 
+struct ForecastLoadLimits {
+  std::size_t regularBytes;
+  std::size_t lambertBytes;
+};
+
 ForecastMemoryHeadroom MeasureForecastMemoryHeadroom();
 
 // Leave half of the measured headroom to OpenCPN, concurrent routes and other
@@ -39,6 +44,25 @@ constexpr std::size_t ForecastLoadBudget(
   if (headroom.addressBytes) budget = std::min(budget, headroom.addressBytes / 2);
   return static_cast<std::size_t>(
       std::min<std::uint64_t>(budget, std::numeric_limits<std::size_t>::max()));
+}
+
+constexpr ForecastLoadLimits ForecastLimits(
+    ForecastMemoryHeadroom headroom, std::uint64_t retainedBytes,
+    bool narrowAddressSpace = sizeof(void*) < 8) {
+  const auto lambert = ForecastLoadBudget(headroom, retainedBytes, narrowAddressSpace);
+  if (narrowAddressSpace || !headroom.physicalBytes) return {lambert, lambert};
+
+  // Ordinary grids keep their native samples. Their load plan already
+  // includes the decoded fields and peak scratch space; reserve a bounded
+  // amount for chart/UI work and unrelated allocations during the load.
+  constexpr std::uint64_t maxReserve = 128ull * 1024 * 1024;
+  const auto available = headroom.addressBytes
+      ? std::min(headroom.physicalBytes, headroom.addressBytes)
+      : headroom.physicalBytes;
+  const auto regular = available - std::min(maxReserve, available - available / 2);
+  return {static_cast<std::size_t>(
+              std::min<std::uint64_t>(regular, std::numeric_limits<std::size_t>::max())),
+          lambert};
 }
 
 }  // namespace xgrib

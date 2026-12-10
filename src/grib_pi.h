@@ -120,7 +120,7 @@ public:
                                   int canvasIndex);
   void SendTimelineMessage(wxDateTime time);
   void SetDefaults(void);
-  std::size_t AvailableForecastBytes();
+  xgrib::ForecastLoadLimits AvailableForecastMemory();
   void TrackForecast(const std::shared_ptr<GRIBFile>& forecast);
   wxString ForecastGridDetails() const;
   int GetToolBarToolCount(void);

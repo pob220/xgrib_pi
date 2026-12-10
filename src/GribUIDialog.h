@@ -485,7 +485,7 @@ public:
    *                  When false (default), combine all records from all files.
    */
   GRIBFile(const wxArrayString &file_names, bool CumRec, bool WaveRec,
-           bool newestFile, std::size_t budget);
+           bool newestFile, xgrib::ForecastLoadLimits limits);
   ~GRIBFile();
 
   /**

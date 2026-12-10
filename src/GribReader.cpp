@@ -705,15 +705,20 @@ double GribReader::computeDewPoint(double lon, double lat, time_t now) {
 void GribReader::openFile(const wxString fname) {
   wxArrayString paths;
   paths.Add(fname);
-  const auto additional = xgrib::ForecastLoadBudget(
+  const auto additional = xgrib::ForecastLimits(
       xgrib::MeasureForecastMemoryHeadroom(), retainedBytes);
-  OpenFiles(paths, retainedBytes + std::min(additional, SIZE_MAX - retainedBytes),
+  const auto total = [this](std::size_t available) {
+    return retainedBytes + std::min(available, SIZE_MAX - retainedBytes);
+  };
+  OpenFiles(paths, {total(additional.regularBytes), total(additional.lambertBytes)},
             false);
 }
 
-void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
+void GribReader::OpenFiles(const wxArrayString& names,
+                           xgrib::ForecastLoadLimits limits,
                            bool newestFile) {
   ok = false;
+  auto budget = limits.regularBytes;
   byteBudget = budget;
   resourceLimitExceeded = false;
   plannedPeakBytes = 0;
@@ -834,6 +839,8 @@ void GribReader::OpenFiles(const wxArrayString& names, std::size_t budget,
       if (f.projected && f.keep) used[f.grid] = true;
     const bool needsResampling = std::any_of(used.begin(), used.end(),
                                              [](bool value) { return value; });
+    if (needsResampling) budget = limits.lambertBytes;
+    byteBudget = budget;
     // Preserve the established display resolution for Lambert forecasts
     // which already opened under the old policy. This is a tier preference;
     // a forecast may exceed it if the system can hold the coarser grid.

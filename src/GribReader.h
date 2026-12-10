@@ -44,6 +44,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <map>
 
 #include "GribRecord.h"
+#include "SystemMemory.h"
 #include "zuFile.h"
 
 //===============================================================
@@ -56,7 +57,11 @@ public:
   ~GribReader();
 
   void openFile(const wxString fname);
-  void OpenFiles(const wxArrayString& names, std::size_t budget, bool newestFile);
+  void OpenFiles(const wxArrayString& names, xgrib::ForecastLoadLimits limits,
+                 bool newestFile);
+  void OpenFiles(const wxArrayString& names, std::size_t budget, bool newestFile) {
+    OpenFiles(names, {budget, budget}, newestFile);
+  }
   const wxArrayString& OpenedFiles() const { return openedFiles; }
   const wxString& GridDetails() const { return gridDetails; }
   const wxString& LoadError() const { return loadError; }

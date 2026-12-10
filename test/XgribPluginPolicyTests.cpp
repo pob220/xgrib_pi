@@ -45,6 +45,16 @@ int main() {
              ForecastLoadBudget({6 * 1024 * mib, 0}, 252 * mib, true) ==
                  260 * mib,
          "an unmeasured required limit uses a conservative shared allowance");
+  using xgrib::ForecastLimits;
+  const auto atlantic = ForecastLimits({1622 * mib, 0}, 0, false);
+  Expect(atlantic.regularBytes == 1494 * mib && atlantic.lambertBytes == 811 * mib,
+         "a regular Atlantic forecast can use its measured headroom without changing Lambert admission");
+  Expect(ForecastLimits({244 * mib, 0}, 0, false).regularBytes == 122 * mib &&
+             ForecastLimits({1, 0}, 0, false).regularBytes == 0 &&
+             ForecastLimits({1622 * mib, 550 * mib}, 0, false).regularBytes == 422 * mib &&
+             ForecastLimits({1622 * mib, 550 * mib}, 0, true).regularBytes == 275 * mib &&
+             ForecastLimits({}, 252 * mib, false).regularBytes == 260 * mib,
+         "regular loads retain a reserve and respect known and unknown process limits");
 
   wxStringInputStream emptyConfig("");
   wxFileConfig config(emptyConfig);

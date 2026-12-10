@@ -12,6 +12,10 @@ and output validation. Generated files open directly in xGRIB.
 
 ### xGRIB 0.5.9 and Weather Routing 1.50.7
 
+On 64-bit hosts with measurable memory, ordinary GRIBs can use more
+of the available headroom when their decoded fields and scratch space fit.
+Lambert forecasts use the existing regridding and resolution policy.
+
 When **Use read-only GRIB forecasts** is enabled in Weather Routing, its
 **Automatic** setting sizes the sharing allowance for the decoded forecast
 within available memory. Large forecasts, including ocean passages, can use
