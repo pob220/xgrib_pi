@@ -674,14 +674,15 @@ void GribRequestSetting::SetWorldErrorDetails(const wxString& details) {
 void GribRequestSetting::ShowWorldErrorDetails() {
   wxDialog dialog(this, wxID_ANY, _("Download error details"), wxDefaultPosition,
                   wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  const int margin = dialog.GetCharHeight() / 2;
   auto* layout = new wxBoxSizer(wxVERTICAL);
   auto* text = new wxTextCtrl(
       &dialog, wxID_ANY, m_worldErrorDetails, wxDefaultPosition,
-      dialog.FromDIP(wxSize(420, 140)),
+      wxSize(60 * dialog.GetCharWidth(), 8 * dialog.GetCharHeight()),
       wxTE_MULTILINE | wxTE_READONLY | wxTE_BESTWRAP);
-  layout->Add(text, 1, wxEXPAND | wxALL, dialog.FromDIP(8));
+  layout->Add(text, 1, wxEXPAND | wxALL, margin);
   layout->Add(dialog.CreateStdDialogButtonSizer(wxOK), 0,
-              wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, dialog.FromDIP(8));
+              wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, margin);
   dialog.SetSizerAndFit(layout);
   dialog.CentreOnParent();
   dialog.ShowModal();
