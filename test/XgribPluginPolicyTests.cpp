@@ -4,6 +4,7 @@
 
 #include <wx/fileconf.h>
 #include <wx/init.h>
+#include <wx/utils.h>
 #include <wx/sstream.h>
 #include <wx/jsonwriter.h>
 
@@ -90,6 +91,15 @@ int main() {
 
   Expect(!IsBundledGribPluginEnabled(nullptr),
          "missing OpenCPN config must fail open without a false conflict");
+
+  wxSetEnv("XGRIB_CONFLICT_PID", "0");
+  Expect(!GribRestartRequired(), "an earlier process must not block startup");
+  RequireGribRestart();
+  config.Write("/PlugIns/libgrib_pi.so/bEnabled", false);
+  Expect(!IsBundledGribPluginEnabled(&config) && GribRestartRequired(),
+         "disabling GRIB does not cancel this process's restart requirement");
+  wxUnsetEnv("XGRIB_CONFLICT_PID");
+  Expect(!GribRestartRequired(), "a fresh process can start xGRIB");
 
   Expect(xgrib::IsRenderableDirectionVector(12.0, 180.0, false),
          "a genuine 12 m/s current must remain renderable");

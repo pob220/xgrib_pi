@@ -4,6 +4,7 @@
 
 #include <wx/config.h>
 #include <wx/string.h>
+#include <wx/utils.h>
 
 bool IsBundledGribPluginEnabled(wxConfigBase* config) {
   if (!config) return false;
@@ -24,4 +25,20 @@ bool IsBundledGribPluginEnabled(wxConfigBase* config) {
   }
   config->SetPath(originalPath);
   return enabled;
+}
+
+namespace {
+// A library static disappears on unload. Keep this flag process-local, never
+// write it into opencpn.conf, and ignore values inherited by child processes.
+constexpr char kRestartMarker[] = "XGRIB_CONFLICT_PID";
+}
+
+bool GribRestartRequired() {
+  wxString value;
+  return wxGetEnv(kRestartMarker, &value) &&
+         value == wxString::Format("%lu", wxGetProcessId());
+}
+
+void RequireGribRestart() {
+  wxSetEnv(kRestartMarker, wxString::Format("%lu", wxGetProcessId()));
 }

@@ -130,6 +130,17 @@ grib_pi::~grib_pi(void) {
 }
 
 int grib_pi::Init(void) {
+  // At startup the host canvas may not exist yet. In that case request
+  // only LateInit to show the warning. The host will call DeInit either way.
+  m_pconfig = GetOCPNConfigObject();
+  m_bBundledGribConflict = GribRestartRequired() ||
+                          IsBundledGribPluginEnabled(m_pconfig);
+  if (m_bBundledGribConflict) {
+    if (!GetOCPNCanvasWindow()) return WANTS_LATE_INIT;
+    WarnGribConflict();
+    return 0;
+  }
+
   // JasPer 4.x requires library and calling-thread initialization before
   // decoding GRIB2 JPEG fields. GRIBFile decoding occurs on the UI thread.
 #if defined(JAS_VERSION_MAJOR) && JAS_VERSION_MAJOR >= 2
@@ -158,22 +169,8 @@ int grib_pi::Init(void) {
   m_CtrlBarxy = wxPoint(0, 0);
   m_CursorDataxy = wxPoint(0, 0);
 
-  m_pGribCtrlBar = nullptr;
-  m_pGRIBOverlayFactory = nullptr;
-
   ::wxDisplaySize(&m_display_width, &m_display_height);
-
   m_DialogStyleChanged = false;
-
-  //    Get a pointer to the opencpn configuration object
-  m_pconfig = GetOCPNConfigObject();
-
-  m_bBundledGribConflict = IsBundledGribPluginEnabled(m_pconfig);
-  if (m_bBundledGribConflict) {
-    wxLogWarning(
-        "xGRIB: bundled GRIB is enabled; xGRIB viewer and overlays will remain "
-        "inactive until bundled GRIB is disabled and OpenCPN is restarted.");
-  }
 
   //    And load the configuration items
   LoadConfig();
@@ -303,18 +300,58 @@ int grib_pi::Init(void) {
     });
   }
 
-  return (WANTS_OVERLAY_CALLBACK | WANTS_OPENGL_OVERLAY_CALLBACK |
+  return (WANTS_LATE_INIT | WANTS_OVERLAY_CALLBACK | WANTS_OPENGL_OVERLAY_CALLBACK |
           WANTS_CURSOR_LATLON | WANTS_TOOLBAR_CALLBACK | INSTALLS_TOOLBAR_TOOL |
           WANTS_CONFIG | WANTS_PREFERENCES | WANTS_PLUGIN_MESSAGING |
           WANTS_ONPAINT_VIEWPORT | WANTS_MOUSE_EVENTS | WANTS_NMEA_EVENTS);
 }
 
+// Message delivery is synchronous. The host does not route replies to us
+// until after Init has returned. Never answer our own version request.
+void grib_pi::LateInit() {
+  if (m_bBundledGribConflict)
+    WarnGribConflict();
+  else
+    CheckGribProvider();
+}
+
+void grib_pi::WarnGribConflict() {
+  if (GribRestartRequired()) return;
+  RequireGribRestart();
+  wxLogMessage("xGRIB inactive: GRIB conflict. Restart required.");
+  auto* parent = GetOCPNCanvasWindow();
+  if (!parent) return;
+  OCPNMessageBox_PlugIn(
+      parent, _("GRIB and xGRIB cannot run together.\n\n"
+        "To use xGRIB, close the GRIB viewer first. In Plugin Manager, "
+        "disable GRIB, leave xGRIB enabled and press OK.\n\n"
+        "Fully exit and restart OpenCPN. xGRIB will stay inactive until then."),
+      _("xGRIB is inactive"), wxOK | wxICON_WARNING);
+}
+
+void grib_pi::CheckGribProvider() {
+  if (!m_jasperInitialized || m_bBundledGribConflict || m_probingGrib) return;
+  m_probingGrib = true;
+  SendPluginMessage("GRIB_VERSION_REQUEST", "{}");
+  m_probingGrib = false;
+  if (!m_bBundledGribConflict) return;
+
+  // Another provider became active after our initial configuration check.
+  // Stop the viewer without unloading code from inside a plugin callback.
+  if (m_pGribCtrlBar) m_pGribCtrlBar->Close();
+  WarnGribConflict();
+}
+
 bool grib_pi::DeInit(void) {
+  if (!m_jasperInitialized) return true;
+
   // Reset timeline to system time before shutting down
   SendTimelineMessage(wxInvalidDateTime);
 
   if (m_pGribCtrlBar) {
     m_pGribCtrlBar->SaveState();
+    // DeInit deletes the dialog before the plugin library is unloaded.
+    m_DialogStyleChanged = false;
     m_pGribCtrlBar->Close();
     delete m_pGribCtrlBar;
     m_pGribCtrlBar = nullptr;
@@ -363,10 +400,13 @@ wxBitmap* grib_pi::GetPlugInBitmap() {
 wxString grib_pi::GetCommonName() { return "xGRIB"; }
 
 wxString grib_pi::GetShortDescription() {
+  if (m_bBundledGribConflict)
+    return _("xGRIB inactive. Disable GRIB in Plugin Manager and restart OpenCPN.");
   return _("xGRIB display and environmental GRIB generator for OpenCPN");
 }
 
 wxString grib_pi::GetLongDescription() {
+  if (m_bBundledGribConflict) return GetShortDescription();
   return _(
       "xGRIB PlugIn for OpenCPN\n\
 Provides basic GRIB file overlay capabilities for several GRIB file types\n\
@@ -387,15 +427,16 @@ Supported GRIB data include:\n\
 
 void grib_pi::SetDefaults(void) {}
 
-int grib_pi::GetToolBarToolCount(void) { return 1; }
+int grib_pi::GetToolBarToolCount(void) { return m_bBundledGribConflict ? 0 : 1; }
 
 bool grib_pi::MouseEventHook(wxMouseEvent& event) {
-  if ((m_pGribCtrlBar && m_pGribCtrlBar->pReq_Dialog))
+  if (!m_bBundledGribConflict && m_pGribCtrlBar && m_pGribCtrlBar->pReq_Dialog)
     return m_pGribCtrlBar->pReq_Dialog->MouseEventHook(event);
   return false;
 }
 
 void grib_pi::ShowPreferencesDialog(wxWindow* parent) {
+  if (m_bBundledGribConflict || !m_jasperInitialized) return;
   GribPreferencesDialog* Pref = new GribPreferencesDialog(parent);
 
   DimeWindow(Pref);     // aplly global colours scheme
@@ -589,17 +630,9 @@ void grib_pi::MoveDialog(wxDialog* dialog, wxPoint position) {
 }
 
 void grib_pi::OnToolbarToolCallback(int id) {
-  // if( !::wxIsBusy() ) ::wxBeginBusyCursor();
+  if (id >= 0) CheckGribProvider();
 
   if (m_bBundledGribConflict) {
-    if (id >= 0 && !m_bConflictWarningShown) {
-      m_bConflictWarningShown = true;
-      wxMessageBox(
-          _("xGRIB and the bundled GRIB plugin cannot be active together.\n\n"
-            "Disable bundled GRIB in Settings > Plugins, enable xGRIB, then "
-            "restart OpenCPN."),
-          _("xGRIB is inactive"), wxOK | wxICON_WARNING, m_parent_window);
-    }
     if (m_leftclick_tool_id >= 0)
       SetToolbarItemState(m_leftclick_tool_id, false);
     return;
@@ -747,7 +780,8 @@ void grib_pi::OnGribCtrlBarDestroyed(GRIBUICtrlBar* ctrlBar) {
 bool grib_pi::RenderOverlay(wxDC& dc, PlugIn_ViewPort* vp) { return false; }
 
 bool grib_pi::DoRenderOverlay(wxDC& dc, PlugIn_ViewPort* vp, int canvasIndex) {
-  if (!m_pGribCtrlBar || !m_pGribCtrlBar->IsShown() || !m_pGRIBOverlayFactory)
+  if (m_bBundledGribConflict || !m_pGribCtrlBar ||
+      !m_pGribCtrlBar->IsShown() || !m_pGRIBOverlayFactory)
     return false;
 
   m_pGRIBOverlayFactory->RenderGribOverlay(dc, vp);
@@ -773,7 +807,8 @@ bool grib_pi::RenderGLOverlay(wxGLContext* pcontext, PlugIn_ViewPort* vp) {
 
 bool grib_pi::DoRenderGLOverlay(wxGLContext* pcontext, PlugIn_ViewPort* vp,
                                 int canvasIndex) {
-  if (!m_pGribCtrlBar || !m_pGribCtrlBar->IsShown() || !m_pGRIBOverlayFactory)
+  if (m_bBundledGribConflict || !m_pGribCtrlBar ||
+      !m_pGribCtrlBar->IsShown() || !m_pGRIBOverlayFactory)
     return false;
 
   m_pGRIBOverlayFactory->RenderGLGribOverlay(pcontext, vp);
@@ -815,7 +850,8 @@ void grib_pi::SetCursorLatLon(double lat, double lon) {
 }
 
 void grib_pi::OnContextMenuItemCallback(int id) {
-  if (!m_pGribCtrlBar->m_bGRIBActiveFile) return;
+  if (m_bBundledGribConflict || !m_pGribCtrlBar ||
+      !m_pGribCtrlBar->m_bGRIBActiveFile) return;
   m_pGribCtrlBar->ContextMenuItemCallback(id);
 }
 
@@ -852,6 +888,15 @@ wxString grib_pi::ForecastGridDetails() const {
 }
 
 void grib_pi::SetPluginMessage(wxString& message_id, wxString& message_body) {
+  if (m_probingGrib) {
+    if (message_id == "GRIB_VERSION") m_bBundledGribConflict = true;
+    return;
+  }
+  if (m_bBundledGribConflict || !m_jasperInitialized) return;
+  if (message_id == "OpenCPN Config") {
+    CheckGribProvider();
+    return;
+  }
   if (message_id == "GRIB_VALUES_REQUEST") {
     if (!m_pGribCtrlBar) OnToolbarToolCallback(-1);
 
@@ -1149,8 +1194,8 @@ bool grib_pi::SaveConfig(void) {
 }
 
 void grib_pi::SetColorScheme(PI_ColorScheme cs) {
-  DimeWindow(m_pGribCtrlBar);
   if (m_pGribCtrlBar) {
+    DimeWindow(m_pGribCtrlBar);
     if (m_pGRIBOverlayFactory) m_pGRIBOverlayFactory->ClearCachedLabel();
     if (m_pGribCtrlBar->pReq_Dialog) m_pGribCtrlBar->pReq_Dialog->Refresh();
     m_pGribCtrlBar->Refresh();
@@ -1159,7 +1204,7 @@ void grib_pi::SetColorScheme(PI_ColorScheme cs) {
 }
 
 void grib_pi::SendTimelineMessage(wxDateTime time) {
-  if (!m_pGribCtrlBar) return;
+  if (m_bBundledGribConflict || !m_pGribCtrlBar) return;
 
   wxJSONValue v;
   if (time.IsValid()) {

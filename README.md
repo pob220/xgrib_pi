@@ -10,6 +10,12 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
+### 0.5.11 conflict protection
+
+If OpenCPN enables both GRIB plugins, xGRIB warns you and stays inactive
+after detecting the conflict. Follow the [switching instructions](#important-installation-rule)
+even if Plugin Manager shows both boxes checked.
+
 ### New in 0.5.10
 
 World download failures show a short status. If the server supplies an error
@@ -301,10 +307,13 @@ chooser returns an empty filename to plugins; these tests used the fix on the
 
 ## Important installation rule
 
-xGRIB replaces the bundled GRIB plugin; the two must not be active together.
-Disable **GRIB** in **Settings > Plugins**, enable **xGRIB**, and restart
-OpenCPN. xGRIB detects an enabled bundled GRIB and remains inactive rather than
-creating duplicate overlays or ambiguous `GRIB_*` plugin messages.
+Use only one GRIB viewer at a time. To switch to xGRIB, follow these steps.
+
+1. Close the bundled GRIB viewer. On Android, if you have used GRIB, fully
+   exit and reopen OpenCPN before changing plugins. Leave the GRIB viewer closed.
+2. In **Settings > Plugins**, disable **GRIB**, enable **xGRIB** and press **OK**.
+3. **Fully exit and restart OpenCPN** before opening xGRIB. Switching the
+   checkbox off and on does not clear a detected conflict.
 
 ## Supported generator sources
 

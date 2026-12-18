@@ -6,3 +6,7 @@ class wxConfigBase;
 // protocol. Running both is ambiguous, so xGRIB remains inactive while the
 // bundled plugin is enabled.
 bool IsBundledGribPluginEnabled(wxConfigBase* config);
+
+// OpenCPN may unload and reload xGRIB without restarting the application.
+bool GribRestartRequired();
+void RequireGribRestart();

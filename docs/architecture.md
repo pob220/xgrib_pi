@@ -8,10 +8,18 @@ This keeps Weather Routing and other consumers compatible without copying
 records between plugins.
 
 xGRIB has a distinct library name, catalogue identity and configuration
-namespace. Since bundled GRIB implements the same overlays and message IDs,
-xGRIB detects it at startup and remains inactive while it is enabled. The user
-must explicitly disable bundled GRIB; xGRIB never edits another plugin's
-configuration automatically.
+namespace. The two viewers use the same plugin message IDs. If GRIB is
+enabled in the host configuration, xGRIB skips decoder and toolbar setup and
+requests no data callbacks. It uses the host warning dialog, requesting late
+initialization only if the canvas is unavailable. When xGRIB starts first,
+a synchronous GRIB version request checks for another responder after
+initialization, on host configuration messages and on toolbar activation.
+xGRIB ignores its own probe. Detection stops the viewer and suppresses further
+GRIB messages and overlays. A process-local marker survives plugin reloads
+until the user restarts OpenCPN. xGRIB never changes another plugin's settings.
+
+The host can still load both libraries and display both checkboxes as enabled.
+Only the host can prevent a second activation before it begins.
 
 ## Generator process boundary
 

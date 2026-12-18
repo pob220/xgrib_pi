@@ -95,6 +95,7 @@ public:
 
   //    The required PlugIn Methods
   int Init(void);
+  void LateInit() override;
   bool DeInit(void);
 
   int GetAPIVersionMajor() override;
@@ -167,7 +168,7 @@ public:
    */
   bool GetCopyMissWaveRec() { return m_bCopyMissWaveRec; }
 
-  GRIBOverlayFactory *m_pGRIBOverlayFactory;
+  GRIBOverlayFactory *m_pGRIBOverlayFactory{nullptr};
   GRIBOverlayFactory *GetGRIBOverlayFactory() { return m_pGRIBOverlayFactory; }
 
   void UpdatePrefs(GribPreferencesDialog *Pref);
@@ -196,7 +197,7 @@ private:
   wxFileConfig *m_pconfig;
   wxWindow *m_parent_window;
 
-  GRIBUICtrlBar *m_pGribCtrlBar;
+  GRIBUICtrlBar *m_pGribCtrlBar{nullptr};
   std::vector<std::weak_ptr<GRIBFile>> m_forecasts;
 
   int m_display_width, m_display_height;
@@ -239,9 +240,11 @@ private:
   bool m_bGRIBShowIcon;
 
   bool m_bShowGrib;
+  void CheckGribProvider();
+  bool m_probingGrib{false};
   bool m_bBundledGribConflict{false};
   bool m_jasperInitialized{false};
-  bool m_bConflictWarningShown{false};
+  void WarnGribConflict();
   /**
    * Stores current viewport.
    *
