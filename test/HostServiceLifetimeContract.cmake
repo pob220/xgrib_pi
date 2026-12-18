@@ -1,6 +1,17 @@
 file(READ "${CTRL_SOURCE}" ctrl_source)
 file(READ "${PLUGIN_SOURCE}" plugin_source)
 
+# A plugin-side copy would move GetSubBitmap dispatch back to private wxQt.
+foreach(required
+    "new wxBitmap(GetBitmapFromSVGFile(panelPath, 32, 32))"
+    "return m_panelBitmap.get()"
+    "return opencpn_plugin::GetPlugInBitmap()")
+  string(FIND "${plugin_source}" "${required}" found)
+  if(found EQUAL -1)
+    message(FATAL_ERROR "Keep Android panel icons and fallbacks in host wxQt: ${required}")
+  endif()
+endforeach()
+
 string(FIND "${ctrl_source}" "GRIBUICtrlBar::~GRIBUICtrlBar()" destructor_start)
 string(FIND "${ctrl_source}" "void GRIBUICtrlBar::SaveState()" save_state_start)
 if(destructor_start LESS 0 OR save_state_start LESS 0 OR

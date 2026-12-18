@@ -104,7 +104,7 @@ public:
   int GetPlugInVersionMinor() override;
   int GetPlugInVersionPatch() override;
   int GetPlugInVersionPost() override;
-  wxBitmap *GetPlugInBitmap();
+  wxBitmap *GetPlugInBitmap() override;
   wxString GetCommonName();
   wxString GetShortDescription();
   wxString GetLongDescription();
@@ -252,7 +252,11 @@ private:
    * updates.
    */
   PlugIn_ViewPort m_current_vp;
+#ifdef __OCPN__ANDROID__
+  std::unique_ptr<wxBitmap> m_panelBitmap;
+#else
   wxBitmap m_panelBitmap;
+#endif
 };
 
 //----------------------------------------------------------------------------------------

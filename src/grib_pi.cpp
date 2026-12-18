@@ -103,11 +103,21 @@ grib_pi::grib_pi(void* ppimgr) : opencpn_plugin_117(ppimgr) {
   initialize_images();
 
   const wxString shareLocn = GetXgribDataDirectory();
+#ifdef __OCPN__ANDROID__
+  // OpenCPN 5.14 keeps a virtual GetSubBitmap() result after unloading
+  // disabled plugins. Construct the bitmap directly in the host so the
+  // copy's wxBitmapRefData never points back into our private wxQt.
+  // Passing the result through make_unique would copy it inside xGRIB.
+  const wxString panelPath = shareLocn + "grib-android.svg";
+  if (wxFileExists(panelPath))
+    m_panelBitmap.reset(new wxBitmap(GetBitmapFromSVGFile(panelPath, 32, 32)));
+#else
   wxImage panelIcon(shareLocn + "grib_panel_icon.png");
   if (panelIcon.IsOk())
     m_panelBitmap = wxBitmap(panelIcon);
   else
     wxLogMessage("    GRIB panel icon NOT loaded");
+#endif
 
   m_pLastTimelineSet = nullptr;
   m_leftclick_tool_id = -1;
@@ -392,9 +402,15 @@ int grib_pi::GetPlugInVersionPatch() { return PLUGIN_VERSION_PATCH; }
 int grib_pi::GetPlugInVersionPost() { return PLUGIN_VERSION_TWEAK; }
 
 wxBitmap* grib_pi::GetPlugInBitmap() {
+#ifdef __OCPN__ANDROID__
+  if (m_panelBitmap && m_panelBitmap->IsOk()) return m_panelBitmap.get();
+  // The host also owns the fallback when plugin data is missing.
+  return opencpn_plugin::GetPlugInBitmap();
+#else
   // An incomplete installation must still expose a usable manager icon.
   // Older wxQt hosts dereference bitmap ref-data without checking IsOk().
   return m_panelBitmap.IsOk() ? &m_panelBitmap : _img_grib_pi;
+#endif
 }
 
 wxString grib_pi::GetCommonName() { return "xGRIB"; }

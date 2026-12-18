@@ -21,6 +21,19 @@ until the user restarts OpenCPN. xGRIB never changes another plugin's settings.
 The host can still load both libraries and display both checkboxes as enabled.
 Only the host can prevent a second activation before it begins.
 
+## Android plugin icon
+
+OpenCPN 5.14 can copy the plugin icon with a virtual `GetSubBitmap()` call,
+unload a disabled plugin and later inspect the copy when opening Plugins.
+Android xGRIB links its own wxQt. A copy made by that library can retain
+a virtual function table in the unloaded module.
+
+xGRIB asks OpenCPN to render the Android SVG directly into the object
+returned by `GetPlugInBitmap()`. Direct initialization preserves the host
+bitmap's virtual functions. If the SVG is missing or unusable, the base
+plugin implementation supplies a host bitmap. This also works before
+`Init()` and after `DeInit()`.
+
 ## Generator process boundary
 
 The wxWidgets dialog owns configuration, viewport presets and progress display.
