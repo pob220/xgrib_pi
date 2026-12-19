@@ -10,6 +10,11 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
+### 0.5.12 GRIB2 reader
+
+xGRIB now keeps all forecast fields when short runs of zero bytes separate
+GRIB2 messages. The fix also applies to gzip and bzip2 files.
+
 ### 0.5.11 conflict protection
 
 If OpenCPN enables both GRIB plugins, xGRIB warns you and stays inactive

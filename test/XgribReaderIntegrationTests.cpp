@@ -264,16 +264,58 @@ void TestLambert(const wxString& path, bool multiTime) {
   }
 }
 
-void TestCompressed(const std::string& path) {
+void CheckForecast(GribReader& original, const char* name) {
+  GribReader decoded(wxString::FromUTF8(name));
+  Expect(decoded.isOk() && decoded.getNumberOfDates() == original.getNumberOfDates() &&
+             decoded.getTotalNumberOfGribRecords() == original.getTotalNumberOfGribRecords(),
+         "decoded forecast retains all dates and records");
+  for (const auto& [key, records] : *original.getGribMap()) {
+    const auto found = decoded.getGribMap()->find(key);
+    Expect(found != decoded.getGribMap()->end() && found->second->size() == records->size(),
+           "decoded field and multiplicity match");
+    for (std::size_t i = 0; i < records->size(); ++i) {
+      const auto* expected = records->at(i);
+      const auto* actual = found->second->at(i);
+      Expect(actual->getRecordCurrentDate() == expected->getRecordCurrentDate() &&
+                 actual->getNi() == expected->getNi() && actual->getNj() == expected->getNj(),
+             "decoded field date and dimensions match");
+      for (int y = 0; y < expected->getNj(); ++y)
+        for (int x = 0; x < expected->getNi(); ++x)
+          Expect(actual->getValue(x, y) == expected->getValue(x, y),
+                 "decoded field values match");
+    }
+  }
+}
+
+void TestCompressed(const std::string& path, bool padded = false) {
   std::ifstream stream(path, std::ios::binary);
   std::string contents((std::istreambuf_iterator<char>(stream)), {});
   Expect(!contents.empty(), "compressed compatibility input");
   GribReader original(wxString::FromUTF8(path));
   Expect(original.isOk() && original.getTotalNumberOfGribRecords() > 0,
          "uncompressed compatibility input");
+  if (padded) {
+    // wind-known has four equally sized messages with distinct fields.
+    Expect(original.getTotalNumberOfGribRecords() == 4, "four reference fields");
+    const auto size = contents.size() / 4;
+    for (int i = 0; i < 4; ++i)
+      Expect(contents.compare(i * size, 4, "GRIB") == 0, "wind message boundary");
+    contents.insert(3 * size, 2, '\0');
+    contents.insert(2 * size, 1, '\0');
+    contents.insert(size, 7, '\0');
+    contents.insert(0, 3, '\0');
+    const char* name = "reader-padded.grb2";
+    std::ofstream output(name, std::ios::binary);
+    output.write(contents.data(), contents.size());
+    output.close();
+    Expect(bool(output), "write padded fixture");
+    CheckForecast(original, name);
+    std::filesystem::remove(name);
+  }
   for (bool gzip : {true, false}) {
     // The filename deliberately has no compression suffix.
-    const auto name = gzip ? "reader-gzip.grb" : "reader-bzip2.grb";
+    const char* name = padded ? (gzip ? "padded-gzip.grb" : "padded-bzip2.grb")
+                              : (gzip ? "reader-gzip.grb" : "reader-bzip2.grb");
     if (gzip) {
       gzFile archive = gzopen(name, "wb");
       Expect(archive && gzwrite(archive, contents.data(), contents.size()) ==
@@ -291,27 +333,8 @@ void TestCompressed(const std::string& path) {
       output.close();
       Expect(bool(output), "write bzip2 fixture");
     }
-    GribReader decoded(wxString::FromUTF8(name));
+    CheckForecast(original, name);
     std::filesystem::remove(name);
-    Expect(decoded.isOk() && decoded.getNumberOfDates() == original.getNumberOfDates() &&
-               decoded.getTotalNumberOfGribRecords() == original.getTotalNumberOfGribRecords(),
-           "compressed forecast retains all dates and records");
-    for (const auto& [key, records] : *original.getGribMap()) {
-      const auto found = decoded.getGribMap()->find(key);
-      Expect(found != decoded.getGribMap()->end() && found->second->size() == records->size(),
-             "compressed field and multiplicity match");
-      for (std::size_t i = 0; i < records->size(); ++i) {
-        const auto* expected = records->at(i);
-        const auto* actual = found->second->at(i);
-        Expect(actual->getRecordCurrentDate() == expected->getRecordCurrentDate() &&
-                   actual->getNi() == expected->getNi() && actual->getNj() == expected->getNj(),
-               "compressed field date and dimensions match");
-        for (int y = 0; y < expected->getNj(); ++y)
-          for (int x = 0; x < expected->getNi(); ++x)
-            Expect(actual->getValue(x, y) == expected->getValue(x, y),
-                   "compressed field values match");
-      }
-    }
   }
 }
 
@@ -321,6 +344,10 @@ int main(int argc, char** argv) {
   JasperRuntime jasper;
   if (argc == 3 && std::string(argv[2]) == "--mixed-latitude-scan") {
     TestMixedLatitudeScan(wxString::FromUTF8(argv[1]));
+    return 0;
+  }
+  if (argc == 3 && std::string(argv[2]) == "--nul-padding") {
+    TestCompressed(argv[1], true);
     return 0;
   }
   if (argc == 3 && std::string(argv[2]) == "--compressed") {

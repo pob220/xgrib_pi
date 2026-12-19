@@ -88,7 +88,6 @@ private:
   zuint fileOffset0;
   zuint seekStart, totalSize;
   // zuchar editionNumber;
-  bool b_len_add_8;
 
   // SECTION 1: THE PRODUCT DEFINITION SECTION (PDS)
   zuint fileOffset1;

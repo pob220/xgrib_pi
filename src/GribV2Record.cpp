@@ -37,6 +37,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include <stdlib.h>
+#include <cstring>
 #include <memory>
 #include <vector>
 #include <limits>
@@ -1745,32 +1746,27 @@ GribV2Record::GribV2Record(ZUFILE *file, int id_, bool inventory, std::size_t bu
 
   grib_msg = new GRIBMessage();
 
-  //      Pre read 4 bytes to check for length adder needed for some GRIBS (like
-  //      WRAMS and NAM)
-  char strgrib[5];
-  if (zu_read(file, strgrib, 4) != 4) {
+  // A short run of NUL padding can leave the first part of "GRIB" in
+  // the four-byte probe. Complete it in place without rewinding compressed
+  // streams. Longer gaps and other prefixes use the bounded section 0 scan.
+  char header[4];
+  if (zu_read(file, header, sizeof header) != sizeof header) {
     ok = false;
     eof = true;
     return;
   }
-
-  bool b_haveReadGRIB = false;  // already read the "GRIB" of section 0 ??
-
-  if (strncmp(strgrib, "GRIB", 4) != 0)
-    b_len_add_8 = true;
-  else {
-    b_len_add_8 = false;
-    b_haveReadGRIB = true;
+  int padding = 0;
+  while (padding < 4 && header[padding] == 0) ++padding;
+  if (padding > 0 && padding < 4 && header[padding] == 'G') {
+    const int kept = 4 - padding;
+    std::memmove(header, header + padding, kept);
+    if (zu_read(file, header + kept, padding) != padding) {
+      ok = false;
+      eof = true;
+      return;
+    }
   }
-
-  // Another special case, where zero padding is used between records.
-  if ((strgrib[0] == 0) && (strgrib[1] == 0) && (strgrib[2] == 0) &&
-      (strgrib[3] == 0)) {
-    b_len_add_8 = false;
-    b_haveReadGRIB = false;
-  }
-  ok = readGribSection0_IS(file,
-                           b_haveReadGRIB);  // Section 0: Indicator Section
+  ok = readGribSection0_IS(file, std::memcmp(header, "GRIB", 4) == 0);
 
   if (ok) {
     unpackIDS(grib_msg);  // minimum length checked by validateMessage
