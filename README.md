@@ -10,10 +10,36 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
-### 0.5.12 GRIB2 reader
+### 0.6.0 forecast grids and GRIB2 reader
 
 xGRIB now keeps all forecast fields when short runs of zero bytes separate
 GRIB2 messages. The fix also applies to gzip and bzip2 files.
+
+When xGRIB recovers complete fields before an unreadable message, select
+**Incomplete forecast** to see the warning. xGRIB also checks Gaussian and
+Mercator grid definitions and rejects inconsistent complex and CCSDS packing.
+
+Select **Resampled grid** for Gaussian and Mercator conversions or
+**Forecast details** for projected grids. xGRIB converts the forecast for
+chart display and Weather Routing. Both use the same latitude/longitude
+data. The following conversions apply to supported weather fields.
+
+- Gaussian grids use their actual latitude rows. On reduced GRIB1 and GRIB2
+  grids, xGRIB reads the number of points on each parallel. Global rows wrap
+  at the seam. Regional rows stop where their data ends.
+- Mercator grids use their projected row spacing. Alternating scan lines
+  are put in geographic order, including on NOAA island forecasts. xGRIB
+  recognises the specific Hawaii and Puerto Rico NBM grids whose orientation
+  entries conflict with their axis-aligned geometry. Other nonzero Mercator
+  orientations remain unsupported.
+- Lambert conformal and polar stereographic GRIB2 forecasts can now span
+  the dateline. xGRIB rotates grid-relative wind components to east and
+  north and leaves cells outside the source footprint undefined. Domains
+  containing a projection pole remain unsupported.
+
+Regular GRIB1 and GRIB2 grids, rectangular Gaussian grids and Mercator
+grids follow the declared eastward or westward scan across the dateline.
+Both chart renderers keep the western column on the western edge.
 
 ### 0.5.11 conflict protection
 

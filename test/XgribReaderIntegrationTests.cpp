@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cmath>
 #include <filesystem>
@@ -17,6 +18,8 @@
 #include "GribRecordSet.h"
 #include "GribVectorPolicy.h"
 #include "GribV2Record.h"
+#include "LatitudeGrid.h"
+#include "LambertGrid.h"
 
 namespace {
 
@@ -264,8 +267,10 @@ void TestLambert(const wxString& path, bool multiTime) {
   }
 }
 
-void CheckForecast(GribReader& original, const char* name) {
+void CheckForecast(GribReader& original, const char* name, bool partial = false) {
   GribReader decoded(wxString::FromUTF8(name));
+  Expect(decoded.IsPartial() == partial && decoded.LoadWarning().empty() == !partial,
+         "only incomplete forecasts should warn");
   Expect(decoded.isOk() && decoded.getNumberOfDates() == original.getNumberOfDates() &&
              decoded.getTotalNumberOfGribRecords() == original.getTotalNumberOfGribRecords(),
          "decoded forecast retains all dates and records");
@@ -287,14 +292,16 @@ void CheckForecast(GribReader& original, const char* name) {
   }
 }
 
-void TestCompressed(const std::string& path, bool padded = false) {
+void TestCompressed(const std::string& path, bool padded = false, bool partial = false) {
   std::ifstream stream(path, std::ios::binary);
   std::string contents((std::istreambuf_iterator<char>(stream)), {});
   Expect(!contents.empty(), "compressed compatibility input");
   GribReader original(wxString::FromUTF8(path));
   Expect(original.isOk() && original.getTotalNumberOfGribRecords() > 0,
          "uncompressed compatibility input");
-  if (padded) {
+  if (partial) {
+    contents += "GRIB";
+  } else if (padded) {
     // wind-known has four equally sized messages with distinct fields.
     Expect(original.getTotalNumberOfGribRecords() == 4, "four reference fields");
     const auto size = contents.size() / 4;
@@ -314,7 +321,8 @@ void TestCompressed(const std::string& path, bool padded = false) {
   }
   for (bool gzip : {true, false}) {
     // The filename deliberately has no compression suffix.
-    const char* name = padded ? (gzip ? "padded-gzip.grb" : "padded-bzip2.grb")
+    const char* name = partial ? (gzip ? "partial-gzip.grb" : "partial-bzip2.grb")
+                        : padded ? (gzip ? "padded-gzip.grb" : "padded-bzip2.grb")
                               : (gzip ? "reader-gzip.grb" : "reader-bzip2.grb");
     if (gzip) {
       gzFile archive = gzopen(name, "wb");
@@ -333,15 +341,282 @@ void TestCompressed(const std::string& path, bool padded = false) {
       output.close();
       Expect(bool(output), "write bzip2 fixture");
     }
-    CheckForecast(original, name);
+    CheckForecast(original, name, partial);
     std::filesystem::remove(name);
   }
+}
+
+// These fixtures start with a single grid and no bitmap.
+// Keep the tests self-contained by deriving variants from their first message.
+std::string FirstMessage(const char* path) {
+  std::ifstream input(path, std::ios::binary);
+  std::string data((std::istreambuf_iterator<char>(input)), {});
+  Expect(data.size() >= 16 && data.substr(0, 4) == "GRIB", "GRIB2 fixture");
+  std::uint64_t length = 0;
+  for (int i = 8; i < 16; ++i)
+    length = (length << 8) | static_cast<unsigned char>(data[i]);
+  Expect(length >= 20 && length <= data.size() &&
+             data.compare(length - 4, 4, "7777") == 0, "GRIB2 message boundary");
+  return data.substr(0, length);
+}
+
+void Put32(std::string& data, std::size_t pos, std::uint32_t value) {
+  for (int byte = 3; byte >= 0; --byte) {
+    data.at(pos + byte) = static_cast<char>(value & 255);
+    value >>= 8;
+  }
+}
+
+void CheckMessage(std::string data, bool valid, const char* description,
+                  bool resampled = false, const char* path = "reader-validation.grb2") {
+  Put32(data, 12, data.size());
+  std::ofstream(path, std::ios::binary) << data;
+  GribReader reader(wxString::FromUTF8(path));
+  std::filesystem::remove(path);
+  Expect(reader.isOk() == valid && !reader.IsPartial() &&
+             reader.getTotalNumberOfGribRecords() == (valid ? 1 : 0), description);
+  Expect(reader.HasResampledLatitudes() == resampled &&
+             reader.GridDetails().empty() == !resampled, "grid conversion notice");
+}
+
+void CheckDateline(std::string data) {
+  constexpr std::size_t grid = 16 + 21;
+  const bool mercator = data[grid + 13] == 10;
+  constexpr unsigned positive = 179900000, negative = 0x80000000u | positive;
+  const char* name = "reader-dateline.grb2";
+  for (bool westward : {false, true}) {
+    Put32(data, grid + (mercator ? 42 : 50), westward ? negative : positive);
+    Put32(data, grid + (mercator ? 55 : 59), westward ? positive : negative);
+    data[grid + (mercator ? 59 : 71)] = static_cast<char>(westward ? 0xc0 : 0x40);
+    std::ofstream(name, std::ios::binary) << data;
+    GribReader reader(wxString::FromUTF8(name));
+    std::filesystem::remove(name);
+    const auto* rec = reader.getFirstGribRecord();
+    Expect(reader.isOk() && rec &&
+               reader.HasResampledLatitudes() == (data[grid + 13] != 0), "dateline grid");
+    Expect(std::abs(rec->getX(1) - (westward ? -180 : 180)) < 1e-9,
+           "use the short longitude span in the declared direction");
+    const auto sample = [rec](double lon) {
+      return rec->getInterpolatedValue(lon, rec->getY(0), true);
+    };
+    for (double lon : {179.95, 180., 180.05})
+      Expect(sample(lon) != GRIB_NOTDEF &&
+                 std::abs(sample(lon) - sample(lon - 360)) < 1e-8,
+             "equivalent longitudes must return the same weather value");
+    Expect(std::abs(sample(180) - rec->getValue(1, 0)) < 1e-8 &&
+               sample(0) == GRIB_NOTDEF, "dateline centre and outside coverage");
+  }
+}
+
+void CheckGrib1Dateline(const char* windFixture) {
+  auto path = std::filesystem::path(windFixture).parent_path() / "current-matching.grb";
+  std::ifstream input(path, std::ios::binary);
+  std::string field(120, '\0');
+  input.read(field.data(), field.size());
+  constexpr int grid = 60;
+  Expect(input && field[7] == 1 && field[grid + 5] == 0 &&
+             field.substr(116) == "7777", "regular GRIB1 current fixture");
+  const char* file = "current-dateline.grb";
+  for (bool westward : {false, true}) {
+    const auto putLongitude = [&](int index, bool negative) {
+      unsigned value = 179900u | (negative ? 0x800000u : 0u);
+      for (int i = 2; i >= 0; --i, value >>= 8)
+        field[grid + index + i] = static_cast<char>(value & 255);
+    };
+    putLongitude(13, westward);
+    putLongitude(20, !westward);
+    field[grid + 27] = static_cast<char>(westward ? 0xc0 : 0x40);
+    std::ofstream(file, std::ios::binary) << field;
+    GribReader reader(wxString::FromUTF8(file));
+    std::filesystem::remove(file);
+    const auto* rec = reader.getFirstGribRecord();
+    Expect(reader.isOk() && rec && std::abs(rec->getDi() - (westward ? -0.1 : 0.1)) < 1e-9,
+           "GRIB1 current follows declared scan direction");
+    for (double lon : {-180., 180.})
+      Expect(std::abs(rec->getInterpolatedValue(lon, 53) - 0.2) < 0.00001,
+             "GRIB1 current at the dateline");
+  }
+}
+
+void TestLatitudeRows() {
+  LatitudeGrid grid;
+  for (bool northward : {false, true}) {
+    double first = northward ? -59.444408 : 59.444408, last = -first;
+    Expect(grid.Gaussian(2, 4, northward, first, last), "four Gaussian rows");
+    for (bool adjacentI : {true, false}) {
+      // Column one follows latitude. Column two lacks its second row.
+      auto data = std::make_unique<double[]>(8);
+      data[0] = first;
+      data[2] = northward ? -19.8757191474 : 19.8757191474;
+      data[4] = -data[2];
+      data[6] = last;
+      data[3] = GRIB_NOTDEF;
+      unsigned char mask = adjacentI ? 0xef : 0xfb;
+      Expect(grid.Resample(2, 4, GRB_WIND_VX, first, last, data, &mask, adjacentI),
+             "resample Gaussian latitudes");
+      for (int i = 0; i < 4; ++i)
+        Expect(std::abs(data[2*i] - (first + (last-first)*i/3)) < 1e-8,
+               "linear latitude field on display rows");
+      Expect(data[3] == GRIB_NOTDEF && data[5] == GRIB_NOTDEF &&
+                 mask == (adjacentI ? 0xeb : 0xf9), "missing data and bitmap order");
+    }
+  }
+  // PROJ inverse Mercator reference for 25 km steps on a sphere.
+  const double first = 40, last = 40.343578400055;
+  Expect(grid.Mercator(6371229, 6371229, 0, 25000, 25000, 3, 3,
+                       0.449644640878, first, last), "Mercator reference");
+  auto values = std::make_unique<double[]>(9);
+  values[0] = first;
+  values[3] = 40.172006619287;
+  values[6] = last;
+  Expect(grid.Resample(3, 3, GRB_WIND_VX, first, last, values, nullptr, true) &&
+             std::abs(values[3] - (first + last)/2) < 1e-9, "Mercator midpoint");
+  values[0] = 359;
+  values[3] = 1;
+  Expect(grid.Resample(3, 3, GRB_WIND_DIR, first, last, values, nullptr, true) &&
+             values[3] > 0.99 && values[3] < 1, "direction wraps through north");
+}
+
+void TestReducedAndProjectedGrids() {
+  LatitudeGrid grid;
+  double west = 0, east = 270;
+  int columns = 0;
+  Expect(grid.Reduced({2, 4}, 0x10, west, east, columns) && columns == 4 &&
+             grid.NativeCount() == 6, "reduced grid with alternating scans");
+  auto values = std::make_unique<double[]>(6);
+  const double encoded[] = {2, 6, 40, 30, 20, 10};
+  std::copy_n(encoded, 6, values.get());
+  const double expected[] = {2, 4, 6, 4, 10, 20, 30, 40};
+  Expect(grid.Expand(columns, GRB_WIND_VX, values) &&
+             std::equal(expected, expected + 8, values.get()),
+         "wrap a global parallel and reverse the second row");
+  west = 45;
+  east = 135;
+  Expect(grid.Reduced({4, 8}, 0, west, east, columns) && columns == 3 &&
+             grid.NativeCount() == 4, "regional parallel counts");
+  Expect(grid.Expand(columns, GRB_WIND_VX, values) &&
+             values[0] == GRIB_NOTDEF && values[1] == 2 &&
+             values[2] == GRIB_NOTDEF, "no extrapolation outside a regional row");
+  Expect(!grid.Reduced({0, 8}, 0, west, east, columns) &&
+             !grid.Reduced({4, 8}, 0x20, west, east, columns),
+         "reject empty parallels and column scans on reduced grids");
+
+  // NOAA NAM grid 221 and HRRR Alaska both extend across 180 degrees.
+  const LambertGrid nam{349, 277, 1, 214.5, 50, 253, 50, 50, 32463, 32463,
+                        6371229, 6371229, 64, 0};
+  const LambertGrid alaska{1299, 919, 41.612949, 185.117126, 60, 225, 0, 0,
+                           3000, 3000, 6371229, 6371229, 64, 0, true};
+  for (const auto& source : {nam, alaska}) {
+    const auto target = LambertProjection(source).TargetGrid(0.12);
+    Expect(target.west < 180 && target.west + target.step * (target.nx - 1) > 180 &&
+               target.step * target.nx < 220 && target.south < 55 &&
+               target.south + target.step * (target.ny - 1) > 55,
+           "continuous projected coverage at the dateline");
+  }
+}
+
+void TestGrib2Validation(const char* path) {
+  TestLatitudeRows();
+  TestReducedAndProjectedGrids();
+  CheckGrib1Dateline(path);
+  const auto first = FirstMessage(path);
+  constexpr std::size_t grid = 16 + 21, packing = grid + 72 + 34;
+  Expect(first.size() == 197 && first[grid + 4] == 3 && first[packing + 4] == 5,
+         "expected 3 by 2 wind fixture layout");
+  auto gaussian = first;
+  gaussian[grid + 13] = 40;
+  // The two central rows of a four-row Gaussian grid.
+  Put32(gaussian, grid + 46, 0x80000000u | 19875719u);
+  Put32(gaussian, grid + 55, 19875719);
+  Put32(gaussian, grid + 67, 2);
+  CheckMessage(gaussian, true, "regional Gaussian grid", true);
+  CheckDateline(first);
+  CheckDateline(gaussian);
+  auto reduced = gaussian;
+  Put32(reduced, grid, 74);
+  reduced[grid + 10] = reduced[grid + 11] = 1;
+  Put32(reduced, grid + 30, 0xffffffff);
+  Put32(reduced, grid + 50, 0);
+  Put32(reduced, grid + 59, 240000000);
+  reduced.insert(grid + 72, 2, '\3');
+  CheckMessage(reduced, true, "Gaussian grid with explicit parallel counts", true);
+  reduced[grid + 72] = 2;
+  CheckMessage(reduced, false, "parallel counts disagree with the field length");
+  for (auto n : {0u, 62500u, 0x80000000u, 0xffffffffu}) {
+    Put32(gaussian, grid + 67, n);
+    CheckMessage(gaussian, false, "inconsistent Gaussian row spacing");
+  }
+  auto mercator = first;
+  mercator.at(grid + 13) = 10;
+  CheckMessage(mercator, false, "lat/lon body labelled Mercator");
+  Put32(mercator, grid + 38, 0);
+  Put32(mercator, grid + 42, 0);
+  mercator[grid + 46] = 0x30;
+  Put32(mercator, grid + 47, 0);
+  Put32(mercator, grid + 51, 100000);
+  Put32(mercator, grid + 55, 200000);
+  mercator[grid + 59] = 0x40;
+  Put32(mercator, grid + 60, 0);
+  Put32(mercator, grid + 64, 11119892);
+  Put32(mercator, grid + 68, 11119898);
+  CheckMessage(mercator, true, "equatorial Mercator grid", true);
+  CheckDateline(mercator);
+  auto alternating = mercator;
+  alternating[grid + 59] = 0x50;
+  // Reverse the three packed 24-bit samples of the second row.
+  for (int k = 0; k < 3; ++k)
+    std::swap(alternating[alternating.size() - 13 + k],
+              alternating[alternating.size() - 7 + k]);
+  std::ofstream("ordinary.grb2", std::ios::binary) << mercator;
+  std::ofstream("alternate.grb2", std::ios::binary) << alternating;
+  GribReader ordinary("ordinary.grb2"), alternate("alternate.grb2");
+  std::filesystem::remove("ordinary.grb2");
+  std::filesystem::remove("alternate.grb2");
+  Expect(ordinary.isOk() && alternate.isOk(), "Mercator scan directions");
+  for (int y = 0; y < 2; ++y)
+    for (int x = 0; x < 3; ++x)
+      Expect(ordinary.getFirstGribRecord()->getValue(x, y) ==
+                 alternate.getFirstGribRecord()->getValue(x, y),
+             "alternating Mercator rows put each sample in the correct column");
+  Put32(mercator, grid + 47, 90000000);
+  CheckMessage(mercator, false, "Mercator true scale at the pole");
+
+  auto complex = first;
+  complex.insert(packing + 21, 26, '\0');
+  Put32(complex, packing, 47);
+  complex[packing + 10] = 2;
+  complex[packing + 21] = 1;
+  CheckMessage(complex, false, "payload without complex packing groups");
+  // One group, zero group reference, original 24-bit values.
+  complex[packing + 19] = 0;
+  Put32(complex, packing + 31, 1);
+  complex[packing + 35] = 24;
+  complex[packing + 41] = 1;
+  Put32(complex, packing + 42, 6);
+  CheckMessage(complex, true, "one complex packing group");
+
+  std::ifstream input(path, std::ios::binary);
+  std::string complete((std::istreambuf_iterator<char>(input)), {});
+  GribReader reference(wxString::FromUTF8(path));
+  const char* name = "reader-tail.grb2";
+  for (auto length : {4u, 16u, 98u, 193u}) {
+    std::ofstream(name, std::ios::binary) << complete << first.substr(0, length);
+    CheckForecast(reference, name, true);
+  }
+  std::ofstream(name, std::ios::binary) << complete << std::string(16, '\0');
+  CheckForecast(reference, name);
+  std::filesystem::remove(name);
+  TestCompressed(path, false, true);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   JasperRuntime jasper;
+  if (argc == 3 && std::string(argv[2]) == "--grib2-validation") {
+    TestGrib2Validation(argv[1]);
+    return 0;
+  }
   if (argc == 3 && std::string(argv[2]) == "--mixed-latitude-scan") {
     TestMixedLatitudeScan(wxString::FromUTF8(argv[1]));
     return 0;
@@ -438,6 +713,20 @@ int main(int argc, char** argv) {
   }
   Expect(reader.isOk(), "xGRIB reader rejected native generator output");
   if (mode == "--ccsds") {
+    // Keep the encoded block intact and add unrelated data inside Section 7.
+    auto extra = FirstMessage(argv[1]);
+    std::size_t section7 = 16;
+    while (extra.at(section7 + 4) != 7) {
+      std::uint32_t length = 0;
+      for (int i = 0; i < 4; ++i)
+        length = (length << 8) | static_cast<unsigned char>(extra.at(section7 + i));
+      Expect(length >= 5 && length < extra.size() - section7, "CCSDS section layout");
+      section7 += length;
+    }
+    extra.insert(extra.size() - 4, 64, '\0');
+    Put32(extra, section7, extra.size() - 4 - section7);
+    CheckMessage(extra, false, "unexpected data after padded CCSDS block",
+                 false, "reader-ccsds-extra.grb2");
     Expect(reader.getTotalNumberOfGribRecords() == 7,
            "all CCSDS fixture fields are readable");
     const auto fixture = std::string(argv[1]);

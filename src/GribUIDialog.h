@@ -496,6 +496,8 @@ public:
   std::size_t DecodedBytes() const;
   wxString GridDetails() const;
   wxString LoadWarning() const;
+  bool IsPartial() const;
+  bool HasResampledLatitudes() const;
   std::size_t PlannedPeakBytes() const;
   /**
    * Gets the list of source filenames being used.

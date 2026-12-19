@@ -617,8 +617,20 @@ private:
   inline bool isYInMap(double y) const;
 
 protected:
+  // Unwrap a regular grid in its declared scan direction. The encoded
+  // increment is a magnitude, including on westward scans.
+  void UnwrapLongitudes() {
+    if (isScanIpositive) {
+      if (Lo1 >= 0 && Lo1 <= 180 && Lo2 < 0) Lo2 += 360;
+      while (Lo1 > Lo2) Lo1 -= 360;
+    } else {
+      while (Lo2 > Lo1) Lo2 -= 360;
+    }
+  }
+
   // No new data members or virtual functions: preserve the shared GRIB ABI.
   void copyMetadata(const GribRecord& rec);
+  void RebuildBitmap();
   std::size_t dataCount() const {
     // A widened multiply avoids division in the chart-sampling hot path.
     const std::uint64_t count = std::uint64_t(Ni) * Nj;

@@ -9,6 +9,23 @@ namespace xgrib {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kMetresPerSecondToKnots = 1.94384449;
 
+// Compare longitude intervals in the same 360-degree window, regardless
+// of which side of the dateline the forecast or viewport starts on.
+inline bool LongitudeOverlap(double viewWest, double viewEast,
+                             double west, double east) {
+  if (viewEast < viewWest) viewEast += 360;
+  const double shift = 360 * std::round(((viewWest + viewEast) - (west + east)) / 720);
+  return viewWest <= east + shift && viewEast >= west + shift;
+}
+
+inline int TextureSourceColumn(int x, int columns, double step) {
+  return step < 0 ? columns - 1 - x : x;
+}
+
+inline bool IsPeriodicGrid(int columns, double step) {
+  return std::abs(columns * std::abs(step) - 360) <= 1e-7;
+}
+
 struct DisplayAxes {
   double along_x;
   double along_y;

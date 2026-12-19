@@ -262,6 +262,9 @@ GRIBUICtrlBar::GRIBUICtrlBar(wxWindow* parent, wxWindowID id,
 
   SetActionButtonBitmaps();
 
+  m_forecastDetailsButton = new wxButton(this, wxID_ANY, _("Forecast details"));
+  m_forecastDetailsButton->Bind(wxEVT_BUTTON, &GRIBUICtrlBar::OnForecastDetails, this);
+  m_forecastDetailsButton->Hide();
 #ifdef __OCPN__ANDROID__
   // Keep the forecast controls beside the chart, but give them a tablet
   // layout instead of the narrow desktop toolbar layout.
@@ -274,9 +277,6 @@ GRIBUICtrlBar::GRIBUICtrlBar(wxWindow* parent, wxWindowID id,
   closeButton->SetMinSize(wxSize(105, 50));
   closeButton->Bind(wxEVT_BUTTON,
                     [this](wxCommandEvent&) { Close(); });
-  m_forecastDetailsButton = new wxButton(this, wxID_ANY, _("Forecast details"));
-  m_forecastDetailsButton->Bind(wxEVT_BUTTON, &GRIBUICtrlBar::OnForecastDetails, this);
-  m_forecastDetailsButton->Hide();
   header->Add(m_forecastDetailsButton, 0, wxALL, 5);
   header->Add(closeButton, 0, wxALL, 5);
   androidContent->Insert(0, header, 0, wxEXPAND);
@@ -319,6 +319,11 @@ GRIBUICtrlBar::GRIBUICtrlBar(wxWindow* parent, wxWindowID id,
     RequestRefresh(GetGRIBCanvas());
   });
   androidContent->SetMinSize(wxSize(0, -1));
+#else
+  // Several desktop layouts have no caption. Keep the warning visible
+  // directly beneath the timeline until the next complete forecast opens.
+  m_ProjectBoatPanel->GetContainingSizer()->Insert(
+      1, m_forecastDetailsButton, 0, wxEXPAND | wxALL, 2);
 #endif
 
   m_cRecordForecast->Clear();
@@ -764,9 +769,17 @@ bool GRIBUICtrlBar::OpenForecast(const wxArrayString& names, bool newestFile,
 #endif
   PopulateComboDataList();
   title += " (" + FormatTime(wxDateTime(m_bGRIBActiveFile->GetRefDateTime())) + ")";
-  if (m_forecastDetailsButton)
-    m_forecastDetailsButton->Show(!m_bGRIBActiveFile->GridDetails().empty() ||
-                                  !m_bGRIBActiveFile->LoadWarning().empty());
+  const bool partial = m_bGRIBActiveFile->IsPartial();
+  const bool resampled = m_bGRIBActiveFile->HasResampledLatitudes();
+  const auto warning = m_bGRIBActiveFile->LoadWarning();
+  m_forecastDetailsButton->SetLabel(partial ? _("Incomplete forecast")
+      : resampled ? _("Resampled grid") : _("Forecast details"));
+  m_forecastDetailsButton->SetToolTip(warning.empty() ? m_bGRIBActiveFile->GridDetails() : warning);
+#ifdef __OCPN__ANDROID__
+  m_forecastDetailsButton->Show(!m_bGRIBActiveFile->GridDetails().empty() || !warning.empty());
+#else
+  m_forecastDetailsButton->Show(partial || resampled);
+#endif
   if (rsa->GetCount() > 1) {
     const GribRecordSet &first = rsa->Item(0), &second = rsa->Item(1),
                         &last = rsa->Item(rsa->GetCount() - 1);
@@ -859,9 +872,9 @@ bool GRIBUICtrlBar::OpenForecast(const wxArrayString& names, bool newestFile,
       }
     }
   }
-  if (!m_bGRIBActiveFile->LoadWarning().empty()) {
-    wxLogMessage("xGRIB: %s", m_bGRIBActiveFile->LoadWarning());
-    ShowForecastMessage(this, _("Forecast details"), m_bGRIBActiveFile->LoadWarning(), true);
+  if (!warning.empty()) {
+    wxLogMessage("xGRIB: %s", warning);
+    if (!partial) ShowForecastMessage(this, _("Forecast details"), warning, true);
   }
   return true;
 }
@@ -2500,6 +2513,8 @@ std::size_t GRIBFile::DecodedBytes() const {
 wxString GRIBFile::GridDetails() const { return m_pGribReader->GridDetails(); }
 
 wxString GRIBFile::LoadWarning() const { return m_pGribReader->LoadWarning(); }
+bool GRIBFile::IsPartial() const { return m_pGribReader->IsPartial(); }
+bool GRIBFile::HasResampledLatitudes() const { return m_pGribReader->HasResampledLatitudes(); }
 
 std::size_t GRIBFile::PlannedPeakBytes() const {
   return m_pGribReader->PlannedPeakBytes();

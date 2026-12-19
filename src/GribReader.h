@@ -66,6 +66,8 @@ public:
   const wxString& GridDetails() const { return gridDetails; }
   const wxString& LoadError() const { return loadError; }
   const wxString& LoadWarning() const { return loadWarning; }
+  bool IsPartial() const { return partialForecast; }
+  bool HasResampledLatitudes() const { return resampledLatitudes; }
   std::size_t PlannedPeakBytes() const { return plannedPeakBytes; }
   bool isOk() { return ok; }
   bool isResourceLimitExceeded() const { return resourceLimitExceeded; }
@@ -148,6 +150,8 @@ private:
   std::size_t plannedPeakBytes{};
   wxArrayString openedFiles;
   wxString loadError, loadWarning, gridDetails;
+  bool partialForecast{};
+  bool resampledLatitudes{};
   bool RequireRecordSpace(const GribRecord& record);
 
   std::map<std::string, std::vector<GribRecord *> *> mapGribRecords;

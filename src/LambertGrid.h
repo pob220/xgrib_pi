@@ -18,6 +18,7 @@ struct LambertGrid {
   double firstLat{}, firstLon{}, latitudeOfSpacing{}, orientation{}, standard1{}, standard2{};
   double dx{}, dy{}, major{}, minor{};
   unsigned scan{}, projection{};
+  bool polar{};
   bool operator==(const LambertGrid&) const = default;
 };
 

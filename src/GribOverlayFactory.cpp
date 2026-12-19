@@ -51,30 +51,6 @@ extern bool g_bpause;
 extern double g_ContentScaleFactor;
 float g_piGLMinSymbolLineWidth = 0.9;
 
-enum GRIB_OVERLAP { _GIN, _GON, _GOUT };
-
-// Calculates if two boxes intersect. If so, the function returns _ON.
-// If they do not intersect, two scenario's are possible:
-// other is outside this -> return _OUT
-// other is inside this -> return _IN
-static GRIB_OVERLAP Intersect(PlugIn_ViewPort *vp, double lat_min,
-                              double lat_max, double lon_min, double lon_max,
-                              double Marge) {
-  if (((vp->lon_min - Marge) > (lon_max + Marge)) ||
-      ((vp->lon_max + Marge) < (lon_min - Marge)) ||
-      ((vp->lat_max + Marge) < (lat_min - Marge)) ||
-      ((vp->lat_min - Marge) > (lat_max + Marge)))
-    return _GOUT;
-
-  // Check if other.bbox is inside this bbox
-  if ((vp->lon_min <= lon_min) && (vp->lon_max >= lon_max) &&
-      (vp->lat_max >= lat_max) && (vp->lat_min <= lat_min))
-    return _GIN;
-
-  // Boundingboxes intersect
-  return _GON;
-}
-
 // Is the given point in the vp ??
 static bool PointInLLBox(PlugIn_ViewPort *vp, double x, double y) {
   double m_miny = vp->lat_min;
@@ -684,14 +660,15 @@ void GRIBOverlayFactory::GetCalibratedGraphicColor(int settings, double val_in,
 
 bool GRIBOverlayFactory::CreateGribGLTexture(GribOverlay *pGO, int settings,
                                              GribRecord *pGR) {
-  bool repeat =
-      pGR->getLonMin() == 0 && pGR->getLonMax() + pGR->getDi() >= 360.;
+  const bool repeat = xgrib::IsPeriodicGrid(pGR->getNi(), pGR->getDi());
+  // Store the texture from west to east even if GRIB columns run westward.
+  const auto sample = [pGR](int x, int y) {
+    return pGR->getValue(xgrib::TextureSourceColumn(x, pGR->getNi(), pGR->getDi()), y);
+  };
 
   // create the texture to the size of the grib data plus a transparent border
   int tw, th, samples = 1;
-  double delta = 0;
-  ;
-  if (pGR->getNi() > 1024 || pGR->getNj() > 1024) {
+  if (pGR->getNi() > (repeat ? 1024 : 1022) || pGR->getNj() > 1022) {
     // downsample
     samples = 0;
     tw = pGR->getNi();
@@ -699,15 +676,16 @@ bool GRIBOverlayFactory::CreateGribGLTexture(GribOverlay *pGO, int settings,
     double dw, dh;
     dw = (tw > 1022) ? 1022. / tw : 1.;
     dh = (th > 1022) ? 1022. / th : 1.;
-    delta = wxMin(dw, dh);
-    th *= delta;
-    tw *= delta;
+    const double delta = wxMin(dw, dh);
+    th = std::max(2, int(th * delta));
+    tw = std::max(2, int(tw * delta));
     tw += 2 * !repeat;
     th += 2;
   } else
     for (;;) {
       // oversample up to 16x
-      tw = samples * (pGR->getNi() - 1) + 1 + 2 * !repeat;
+      tw = repeat ? samples * pGR->getNi()
+                  : samples * (pGR->getNi() - 1) + 3;
       th = samples * (pGR->getNj() - 1) + 1 + 2;
       if (tw >= 512 || th >= 512 || samples == 16) break;
       samples *= 2;
@@ -756,21 +734,24 @@ bool GRIBOverlayFactory::CreateGribGLTexture(GribOverlay *pGO, int settings,
   th = height_pot;
 #endif
 
-  unsigned char *data = new unsigned char[tw * th * 4];
+  unsigned char *data = new unsigned char[tw * th * 4]();
   if (samples == 0) {
-    for (int j = 0; j < pGR->getNj(); j++) {
-      for (int i = 0; i < pGR->getNi(); i++) {
-        double v = pGR->getValue(i, j);
-        int y = (j + 1) * delta;
-        int x = (i + !repeat) * delta;
-        int doff = 4 * (y * tw + x);
-        GetCalibratedGraphicColor(settings, v, data + doff);
+    // Sample the available texture pixels, keeping regional endpoints.
+    const int width = pGO->m_iTexDataDim[0] - 2 * !repeat;
+    const int height = pGO->m_iTexDataDim[1] - 2;
+    for (int y = 0; y < height; ++y) {
+      const int j = std::lround(double(y) * (pGR->getNj() - 1) / (height - 1));
+      for (int x = 0; x < width; ++x) {
+        const int i = repeat ? std::lround(double(x) * pGR->getNi() / width) % pGR->getNi()
+                             : std::lround(double(x) * (pGR->getNi() - 1) / (width - 1));
+        const int doff = 4 * ((y + 1) * tw + x + !repeat);
+        GetCalibratedGraphicColor(settings, sample(i, j), data + doff);
       }
     }
   } else if (samples == 1) {  // optimized case when there is only 1 sample
     for (int j = 0; j < pGR->getNj(); j++) {
       for (int i = 0; i < pGR->getNi(); i++) {
-        double v = pGR->getValue(i, j);
+        double v = sample(i, j);
         int y = j + 1;
         int x = i + !repeat;
         int doff = 4 * (y * tw + x);
@@ -780,13 +761,14 @@ bool GRIBOverlayFactory::CreateGribGLTexture(GribOverlay *pGO, int settings,
   } else {
     for (int j = 0; j < pGR->getNj(); j++) {
       for (int i = 0; i < pGR->getNi(); i++) {
-        double v00 = pGR->getValue(i, j), v01 = GRIB_NOTDEF;
+        double v00 = sample(i, j), v01 = GRIB_NOTDEF;
         double v10 = GRIB_NOTDEF, v11 = GRIB_NOTDEF;
-        if (i < pGR->getNi() - 1) {
-          v01 = pGR->getValue(i + 1, j);
-          if (j < pGR->getNj() - 1) v11 = pGR->getValue(i + 1, j + 1);
+        if (repeat || i < pGR->getNi() - 1) {
+          const int next = (i + 1) % pGR->getNi();
+          v01 = sample(next, j);
+          if (j < pGR->getNj() - 1) v11 = sample(next, j + 1);
         }
-        if (j < pGR->getNj() - 1) v10 = pGR->getValue(i, j + 1);
+        if (j < pGR->getNj() - 1) v10 = sample(i, j + 1);
 
         for (int ys = 0; ys < samples; ys++) {
           int y = j * samples + ys + 1;
@@ -831,7 +813,7 @@ bool GRIBOverlayFactory::CreateGribGLTexture(GribOverlay *pGO, int settings,
             GetCalibratedGraphicColor(settings, v, data + doff);
             data[doff + 3] *= a;
 
-            if (i == pGR->getNi() - 1) break;
+            if (!repeat && i == pGR->getNi() - 1) break;
           }
           if (j == pGR->getNj() - 1) break;
         }
@@ -1876,16 +1858,10 @@ void GRIBOverlayFactory::RenderGribOverlayMap(int settings, GribRecord **pGR,
   wxPoint porg;
   GetCanvasPixLL(vp, &porg, pGRA->getLatMax(), pGRA->getLonMin());
 
-  //    Check two BBoxes....
-  //    TODO Make a better Intersect method
-  bool bdraw = false;
-  if (Intersect(vp, pGRA->getLatMin(), pGRA->getLatMax(), pGRA->getLonMin(),
-                pGRA->getLonMax(), 0.) != _GOUT)
-    bdraw = true;
-  if (Intersect(vp, pGRA->getLatMin(), pGRA->getLatMax(),
-                pGRA->getLonMin() - 360., pGRA->getLonMax() - 360.,
-                0.) != _GOUT)
-    bdraw = true;
+  const bool bdraw = vp->lat_max >= pGRA->getLatMin() &&
+      vp->lat_min <= pGRA->getLatMax() &&
+      xgrib::LongitudeOverlap(vp->lon_min, vp->lon_max,
+                               pGRA->getLonMin(), pGRA->getLonMax());
 
   if (bdraw) {
     // If needed, create the overlay
@@ -2920,7 +2896,7 @@ void GRIBOverlayFactory::DrawGLTexture(GribOverlay *pGO, GribRecord *pGR,
 
   double lat_min = pGR->getLatMin(), lon_min = pGR->getLonMin();
 
-  bool repeat = pGR->getLonMin() == 0 && pGR->getLonMax() + pGR->getDi() == 360;
+  const bool repeat = xgrib::IsPeriodicGrid(pGR->getNi(), pGR->getDi());
 
   // how to break screen up, because projections may not be linear
   // smaller values offer more precision but become irrelevant
@@ -2955,7 +2931,8 @@ void GRIBOverlayFactory::DrawGLTexture(GribOverlay *pGO, GribRecord *pGR,
   mx *lva = new mx[xsquares + 1];
   int tw = pGO->m_iTextureDim[0], th = pGO->m_iTextureDim[1];
   double latstep = fabs(pGR->getDj()) / (th - 2 - 1) * (pGR->getNj() - 1);
-  double lonstep = pGR->getDi() / (tw - 2 * !repeat - 1) * (pGR->getNi() - 1);
+  const double lonstep = repeat ? 360.0 / tw
+      : std::abs(pGR->getDi()) * (pGR->getNi() - 1) / (tw - 3);
 
   double potNormX = (double)pGO->m_iTexDataDim[0] / tw;
   double potNormY = (double)pGO->m_iTexDataDim[1] / th;

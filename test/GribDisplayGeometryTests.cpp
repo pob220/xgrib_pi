@@ -20,6 +20,22 @@ void ExpectNear(double actual, double expected, double tolerance,
 }  // namespace
 
 int main() {
+  for (double west : {-190., 170.}) {
+    Expect(xgrib::LongitudeOverlap(175, 185, west, west + 20) &&
+               xgrib::LongitudeOverlap(-186, -175, west, west + 20) &&
+               xgrib::LongitudeOverlap(175, -175, west, west + 20) &&
+               !xgrib::LongitudeOverlap(-5, 5, west, west + 20),
+           "both dateline conventions must select the same visible overlay");
+  }
+  for (int i = 0; i < 3; ++i)
+    Expect(xgrib::TextureSourceColumn(i, 3, 0.1) == i &&
+               xgrib::TextureSourceColumn(i, 3, -0.1) == 2-i,
+           "texture must map the western edge to the correct column");
+  Expect(xgrib::IsPeriodicGrid(128, 2.8125) &&
+             xgrib::IsPeriodicGrid(128, -2.8125) &&
+             !xgrib::IsPeriodicGrid(129, 2.8125) &&
+             !xgrib::IsPeriodicGrid(3, -0.1),
+         "only global grids without a duplicate column repeat");
   Expect(xgrib::LegacyDirectionArrowSizePixels(0) == 26,
          "legacy default arrow size must migrate to 26 pixels");
   Expect(xgrib::LegacyDirectionArrowSizePixels(1) == 16,

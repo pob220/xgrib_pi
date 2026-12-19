@@ -28,7 +28,7 @@ bool Defined(double value) {
 // the projected origin. The GRIB first point supplies the grid translation.
 LambertProjection::LambertProjection(const LambertGrid& grid) : source(grid) {
   std::size_t count;
-  if (!grib_decode::gridSize(grid.nx, grid.ny, count) || grid.scan & 0x1f ||
+  if (!grib_decode::gridSize(grid.nx, grid.ny, count) || grid.scan & 0x0f ||
       (grid.projection & 0x7f) || grid.dx <= 0 || grid.dy <= 0 ||
       grid.major < 6e6 || grid.major > 7e6 || grid.minor > grid.major ||
       grid.minor < 6e6 || std::abs(grid.firstLat) >= 90 || std::abs(grid.latitudeOfSpacing) >= 90 ||
@@ -39,16 +39,20 @@ LambertProjection::LambertProjection(const LambertGrid& grid) : source(grid) {
   const auto m = [this](double phi) {
     return std::cos(phi) / std::sqrt(1 - std::pow(eccentricity * std::sin(phi), 2));
   };
-  const double p1 = grid.standard1 * radians, p2 = grid.standard2 * radians;
+  // Polar stereographic is the pole-tangent limit of the conformal
+  // cone. Scale the radius at LaD, where the grid spacing is given.
+  const double lad = grid.latitudeOfSpacing * radians;
+  const double p1 = grid.polar ? lad : grid.standard1 * radians;
+  const double p2 = grid.standard2 * radians;
   const double t1 = T(p1);
-  n = std::abs(p1 - p2) < 1e-10
+  n = grid.polar ? (grid.projection & 0x80 ? -1. : 1.) :
+      std::abs(p1 - p2) < 1e-10
           ? std::sin(p1)
           : std::log(m(p1) / m(p2)) / std::log(t1 / T(p2));
   if (!std::isfinite(n) || std::abs(n) < 1e-6 ||
       (n < 0) != bool(grid.projection & 0x80))
     return;
   factor = grid.major * m(p1) / (n * std::pow(t1, n));
-  const double lad = grid.latitudeOfSpacing * radians;
   const double scale = n * factor * std::pow(T(lad), n) / (grid.major * m(lad));
   const auto first = Forward(grid.firstLon, grid.firstLat);
   x0 = first[0];
@@ -106,7 +110,11 @@ RegularGrid LambertProjection::TargetGrid(double step) const {
   const double lon1 = centralLon + *minTheta / (n * radians);
   const double lon2 = centralLon + *maxTheta / (n * radians);
   const auto [west, east] = std::minmax(lon1, lon2);
-  if (west < -180 || east > 180) return {};
+  // Keep one continuous longitude interval for the chart and routing
+  // consumers. Forward() accepts any equivalent longitude.
+  if (east - west >= 360 || std::abs(west - centralLon) >= 180 ||
+      std::abs(east - centralLon) >= 180) return {};
+  const double shift = west < -180 ? 360. : 0.;
 
   // Latitude is monotonic in distance to the cone apex. The nearest point
   // can be inside a perimeter edge, as it is on the full HRRR grid.
@@ -114,7 +122,7 @@ RegularGrid LambertProjection::TargetGrid(double step) const {
                                std::clamp(0.0, bottom, top));
   const double far = Latitude(std::max(std::abs(left), std::abs(right)),
                               std::max(std::abs(bottom), std::abs(top)));
-  const int w = std::floor(west / step), e = std::ceil(east / step);
+  const int w = std::floor((west + shift) / step), e = std::ceil((east + shift) / step);
   const int s = std::floor(std::min(near, far) / step);
   const int t = std::ceil(std::max(near, far) / step);
   RegularGrid result{w * step, s * step, step, e - w + 1, t - s + 1};

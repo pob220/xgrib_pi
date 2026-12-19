@@ -138,7 +138,7 @@ void GribV1Record::translateDataType() {
   //----------------------------------------------
   // ECMWF ERA5
   //----------------------------------------------
-  else if (idCenter == 98 && (idModel == 145 || idModel == 255) &&
+  else if (idCenter == 98 && (idModel == 145 || idModel == 255 || IsGaussian()) &&
            idGrid == 255 && tableVersion == 128) {
     dataCenterModel = ECMWF_ERA5;
     if (getLevelType() == LV_ISOBARIC) {  // for pressure level data
@@ -571,9 +571,7 @@ bool GribV1Record::readGribSection2_GDS(ZUFILE* file) {
   PV = readChar(file);            // byte 5
   gridType = readChar(file);      // byte 6
 
-  if (gridType != 0
-      // && gridType != 4
-  ) {
+  if (gridType != 0 && !IsGaussian()) {
     erreur("Record %d: unknown grid type GDS(6) : %d", id, gridType);
     ok = false;
   }
@@ -586,16 +584,9 @@ bool GribV1Record::readGribSection2_GDS(ZUFILE* file) {
   La2 = readSignedInt3(file) / 1000.0;  // byte 18-19-20
   Lo2 = readSignedInt3(file) / 1000.0;  // byte 21-22-23
 
-  if (Lo1 >= 0 && Lo1 <= 180 && Lo2 < 0) {
-    Lo2 += 360.0;  // cross the 180 deg meridien,beetwen alaska and russia
-  }
-
   Di = readSignedInt2(file) / 1000.0;  // byte 24-25
-  Dj = readSignedInt2(file) / 1000.0;  // byte 26-27
+  Dj = IsGaussian() ? readInt2(file) : readSignedInt2(file) / 1000.0;  // byte 26-27
 
-  while (Lo1 > Lo2 && Di > 0) {  // horizontal size > 360 °
-    Lo1 -= 360.0;
-  }
   hasDiDj = (resolFlags & 0x80) != 0;
   isEarthSpheric = (resolFlags & 0x40) == 0;
   isUeastVnorth = (resolFlags & 0x08) == 0;
@@ -605,6 +596,24 @@ bool GribV1Record::readGribSection2_GDS(ZUFILE* file) {
   isScanJpositive = (scanFlags & 0x40) != 0;
   isAdjacentI = (scanFlags & 0x20) == 0;
 
+  if (IsGaussian()) {
+    if (!latitudeGrid.Gaussian(unsigned(Dj), Nj, isScanJpositive, La1, La2, 0.000501))
+      return false;
+    if (Ni == 65535) {
+      const unsigned offset = PV + 4u * NV;
+      if (PV < 33 || PV == 255 || offset - 1 + 2 * Nj > sectionSize2 ||
+          zu_seek(file, fileOffset2 + offset - 1, SEEK_SET) != 0) return false;
+      std::vector<unsigned> pl(Nj);
+      for (auto& count : pl) count = readInt2(file);
+      int columns = 0;
+      if (!ok || !latitudeGrid.Reduced(pl, scanFlags, Lo1, Lo2, columns))
+        return false;
+      Ni = columns;
+    } else if (Ni > 1 && std::abs(std::abs(Lo2-Lo1) + 360. / Ni - 360) <= 0.000501) {
+      Lo2 = Lo1 + (isScanIpositive ? 1 : -1) * (360 - 360. / Ni);
+    }
+  }
+  UnwrapLongitudes();
   if (Lo2 > Lo1) {
     lonMin = Lo1;
     lonMax = Lo2;
@@ -663,7 +672,8 @@ bool GribV1Record::readGribSection3_BMS(ZUFILE* file) {
     return ok;
   }
   BMSsize = sectionSize3 - 6;
-  const std::uint64_t count = std::uint64_t(Ni) * Nj;
+  const std::uint64_t count = latitudeGrid.NativeCount() ?
+      latitudeGrid.NativeCount() : std::uint64_t(Ni) * Nj;
   if (unused > 15 || std::uint64_t(BMSsize) * 8 - unused != count) { ok = false; return false; }
   BMSbits = new zuchar[BMSsize];
   if (zu_read(file, BMSbits, BMSsize) != static_cast<int>(BMSsize)) { ok = false; eof = true; }
@@ -731,6 +741,7 @@ bool GribV1Record::readGribSection4_BDS(ZUFILE* file) {
   // is packed, so count its set bits once, excluding unused tail bits.
   std::size_t count;
   if (!grib_decode::gridSize(Ni, Nj, count)) { ok = false; return false; }
+  if (latitudeGrid.NativeCount()) count = latitudeGrid.NativeCount();
   std::size_t present = count;
   if (hasBMS) {
     present = 0;
@@ -785,6 +796,19 @@ bool GribV1Record::readGribSection4_BDS(ZUFILE* file) {
       for (zuint y = 0; y < Nj; ++y, ++bit)
         data[std::size_t(y) * Ni + x] = !hasBMS || (BMSbits[bit / 8] & (0x80u >> (bit % 8)))
             ? unpack() / divisor : GRIB_NOTDEF;
+  }
+  if (IsGaussian()) {
+    std::unique_ptr<double[]> values(data);
+    data = nullptr;
+    if (!latitudeGrid.Expand(Ni, dataType, values) ||
+        !latitudeGrid.Resample(Ni, Nj, dataType, La1, La2, values,
+                               latitudeGrid.NativeCount() ? nullptr : BMSbits, isAdjacentI))
+      return false;
+    data = values.release();
+    if (latitudeGrid.NativeCount()) {
+      RebuildBitmap();
+      latitudeGrid = {};
+    }
   }
   return ok;
 }

@@ -178,9 +178,11 @@ public:
   explicit RecordStream(ZUFILE* input) : file(input) {}
 
   std::unique_ptr<GribRecord> Next(bool inventory, std::size_t budget) {
+    incompleteMessage = false;
     if (continuation) {
       auto record = std::move(continuation);
       record->ReadNextDataSet(file, budget);
+      incompleteMessage = !record->isOk();
       continuation = record->TakeContinuation(++id);
       return record;
     }
@@ -208,12 +210,14 @@ public:
       previousV2 = true;
       return record;
     }
+    incompleteMessage = record->HasMessageHeader();
     if (secondEdition && (count != 8 || memcmp(header, "GRIB", 4)))
       return std::make_unique<GribV1Record>(file, id, inventory);
     return record;
   }
 
   bool finished{};
+  bool incompleteMessage{};
 
 private:
   std::unique_ptr<GribRecord> NextCompressed(bool inventory, std::size_t budget) {
@@ -230,6 +234,7 @@ private:
       previousV2 = true;
       return record;
     }
+    incompleteMessage = record->HasMessageHeader();
     // Test for clean EOF only after a failed record. On ordinary compressed
     // files the input remains sequential for every successful record.
     unsigned char trailing;
@@ -724,11 +729,14 @@ void GribReader::OpenFiles(const wxArrayString& names,
   plannedPeakBytes = 0;
   loadError.clear();
   loadWarning.clear();
+  partialForecast = false;
+  resampledLatitudes = false;
   openedFiles.Clear();
   std::vector<PlannedFile> files;
   std::vector<PlannedField> fields;
   std::vector<PlannedGrid> grids;
-  bool skippedLambert = false;
+  bool skippedProjected = false;
+  bool invalidGrid = false;
   std::uint64_t inventoryBytes = 0;
   try {
     if (retainedBytes > budget) throw grib_decode::BudgetExceeded{};
@@ -753,6 +761,7 @@ void GribReader::OpenFiles(const wxArrayString& names,
         bool projected = false, hasKeptField = false;
         while (auto rec = stream.Next(true, budget - retainedBytes - inventoryBytes)) {
           auto* v2 = dynamic_cast<GribV2Record*>(rec.get());
+          invalidGrid |= v2 && v2->InvalidGrid();
           projected |= v2 && v2->IsLambert();
           if (!rec->isOk()) break;
           std::size_t points;
@@ -760,7 +769,7 @@ void GribReader::OpenFiles(const wxArrayString& names,
           PlannedField field;
           field.keep = KeepRecord(rec.get());
           field.sourceBytes = RecordBytes(points);
-          field.scratch = v2 ? v2->DecodeScratch() : points * 12ull + 20 * 1024 * 1024;
+          field.scratch = v2 ? v2->DecodeScratch() : points * 20ull + 20 * 1024 * 1024;
           if (v2 && v2->IsLambert()) {
             field.projected = true;
             if (field.keep) {
@@ -772,7 +781,7 @@ void GribReader::OpenFiles(const wxArrayString& names,
                 grids.push_back({LambertProjection(geometry), {}, {}});
               if (!grids[field.grid].projection.TargetGrid(0.12).Count()) {
                 field.keep = false;
-                skippedLambert = true;
+                skippedProjected = true;
               } else {
                 field.component = VectorComponent(rec->getDataType());
                 field.gridRelative = v2->GridRelative();
@@ -780,7 +789,7 @@ void GribReader::OpenFiles(const wxArrayString& names,
                 if (field.gridRelative && (rec->getDataType() == GRB_WIND_DIR ||
                                            rec->getDataType() == GRB_CUR_DIR)) {
                   field.keep = false;
-                  skippedLambert = true;
+                  skippedProjected = true;
                 }
               }
             }
@@ -792,10 +801,11 @@ void GribReader::OpenFiles(const wxArrayString& names,
           fields.push_back(std::move(field));
         }
         if (projected && !stream.finished) {
-          loadError = _("The Lambert GRIB is incomplete or uses an unsupported grid or encoding.");
+          loadError = _("The projected GRIB is incomplete or uses an unsupported grid or encoding.");
           return;
         }
         if (hasKeptField) {
+          partialForecast |= stream.incompleteMessage;
           zu_rewind(input.get());
           files.push_back({name, std::move(input), fields.size(),
                            projected, stream.finished});
@@ -809,7 +819,11 @@ void GribReader::OpenFiles(const wxArrayString& names,
       if (selected && newestFile) break;
     }
     if (files.empty()) {
-      loadError = skippedLambert ? _("The file contains no supported Lambert GRIB data.")
+      if (invalidGrid) {
+        loadError = _("The GRIB grid definition is invalid or unsupported. xGRIB cannot place its values on the chart.");
+        return;
+      }
+      loadError = skippedProjected ? _("The file contains no supported projected GRIB data.")
                                  : _("The file contains no usable GRIB data.");
       return;
     }
@@ -829,7 +843,7 @@ void GribReader::OpenFiles(const wxArrayString& names,
         fields[indices[1]].partner = indices[0];
       } else {
         for (const auto i : indices) fields[i].keep = false;
-        skippedLambert = true;
+        skippedProjected = true;
       }
     }
     pairs.clear();
@@ -923,6 +937,10 @@ void GribReader::OpenFiles(const wxArrayString& names,
         if (!f.keep) continue;
         resident += f.sourceBytes;
         if (!f.projected) {
+          const auto* v2 = dynamic_cast<const GribV2Record*>(rec.get());
+          auto* v1 = dynamic_cast<const GribV1Record*>(rec.get());
+          if ((v2 && v2->UsesLatitudeGrid()) || (v1 && v1->IsGaussian()))
+            resampledLatitudes = true;
           if (!storeRecordInMap(rec.release())) return;
           continue;
         }
@@ -930,12 +948,12 @@ void GribReader::OpenFiles(const wxArrayString& names,
         auto& g = grids[f.grid];
         if (!record->IsLambert() || record->ProjectionGrid() != g.projection.SourceGrid() ||
             (f.component && record->ProductIdentity() != f.product)) {
-          loadError = _("The Lambert GRIB changed while it was being loaded.");
+          loadError = _("The projected GRIB changed while it was being loaded.");
           return;
         }
         if (f.partner != SIZE_MAX && (VectorComponent(record->getDataType()) != f.component ||
                                      record->GridRelative() != f.gridRelative)) {
-          loadError = _("The Lambert GRIB changed while it was being loaded.");
+          loadError = _("The projected GRIB changed while it was being loaded.");
           return;
         }
         if (f.partner != SIZE_MAX && f.partner > index) {
@@ -951,10 +969,12 @@ void GribReader::OpenFiles(const wxArrayString& names,
                                                    reverse ? record : other);
         resident -= f.sourceBytes;
         if (other) resident -= fields[f.partner].sourceBytes;
-        if (!converted) { skippedLambert = true; continue; }
+        if (!converted) { skippedProjected = true; continue; }
         const auto& geometry = g.projection.SourceGrid();
         const auto details = wxString::Format(
-            _("Lambert conformal forecast resampled to %.2f by %.2f degrees latitude/longitude (source grid %.3g by %.3g km)."),
+            geometry.polar
+                ? _("Polar stereographic forecast resampled to %.2f by %.2f degrees latitude/longitude (source grid %.3g by %.3g km).")
+                : _("Lambert conformal forecast resampled to %.2f by %.2f degrees latitude/longitude (source grid %.3g by %.3g km)."),
             g.target.step, g.target.step, geometry.dx / 1000, geometry.dy / 1000);
         appendDetails(gridDetails, details);
         if (!storeRecordInMap(rec.release())) return;
@@ -969,12 +989,18 @@ void GribReader::OpenFiles(const wxArrayString& names,
           _("Available forecast memory required a coarser grid than the preferred %.2f degree spacing."),
           *preferredTier));
     ok = getTotalNumberOfGribRecords() != 0;
-    if (skippedLambert)
-      loadWarning = _("Some Lambert GRIB fields could not be converted. They may use an unsupported grid or have missing or ambiguous vector components.");
+    if (skippedProjected)
+      loadWarning = _("Some projected GRIB fields could not be converted. They may use an unsupported grid or have missing or ambiguous vector components.");
     if (!ok) {
-      loadError = skippedLambert ? loadWarning : _("The file contains no usable GRIB data.");
+      loadError = skippedProjected ? loadWarning : _("The file contains no usable GRIB data.");
       return;
     }
+    if (partialForecast)
+      appendDetails(loadWarning, _("Incomplete forecast. A GRIB message could not be read. "
+                                   "Only the preceding fields from that file are available."));
+    if (resampledLatitudes)
+      appendDetails(gridDetails, _("Gaussian or Mercator fields resampled to regular "
+                                   "latitude/longitude using their original grid coordinates."));
     FinishRecords();
   } catch (const grib_decode::BudgetExceeded&) {
     resourceLimitExceeded = true;

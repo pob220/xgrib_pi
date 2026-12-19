@@ -874,6 +874,21 @@ GribRecord *GribRecord::Interpolated2DRecord(
   return ret.release();
 }
 
+// Native bit positions cannot be reused after expanding a reduced grid.
+void GribRecord::RebuildBitmap() {
+  const auto count = dataCount();
+  delete[] BMSbits;
+  BMSbits = nullptr;
+  BMSsize = 0;
+  hasBMS = false;
+  if (!count || std::find(data, data + count, GRIB_NOTDEF) == data + count) return;
+  BMSsize = (count + 7) / 8;
+  BMSbits = new zuchar[BMSsize]();
+  for (std::size_t i = 0; i < count; ++i)
+    if (data[i] != GRIB_NOTDEF) BMSbits[i / 8] |= 128u >> (i % 8);
+  hasBMS = true;
+}
+
 GribRecord *GribRecord::MagnitudeRecord(const GribRecord &rec1,
                                         const GribRecord &rec2) {
   GribRecord *rec = new GribRecord(rec1);
@@ -903,8 +918,7 @@ GribRecord *GribRecord::MagnitudeRecord(const GribRecord &rec1,
 
 void GribRecord::Polar2UV(GribRecord *pDIR, GribRecord *pSPEED) {
   if (!pDIR || !pSPEED) return;
-  if (pDIR->data && pSPEED->data && pDIR->Ni == pSPEED->Ni &&
-      pDIR->Nj == pSPEED->Nj) {
+  if (pDIR->data && pSPEED->data && pDIR->sameGrid(*pSPEED)) {
     const std::size_t size = pDIR->dataCount();
     for (int i = 0; i < size; i++) {
       if (pDIR->data[i] != GRIB_NOTDEF && pSPEED->data[i] != GRIB_NOTDEF) {
@@ -912,6 +926,8 @@ void GribRecord::Polar2UV(GribRecord *pDIR, GribRecord *pSPEED) {
         double speed = pSPEED->data[i];
         pDIR->data[i] = -speed * sin(dir * kPi / 180.);
         pSPEED->data[i] = -speed * cos(dir * kPi / 180.);
+      } else {
+        pDIR->data[i] = pSPEED->data[i] = GRIB_NOTDEF;
       }
     }
     if (pDIR->dataType == GRB_WIND_DIR) {

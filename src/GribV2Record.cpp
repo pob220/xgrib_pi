@@ -44,6 +44,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <algorithm>
 #include <libaec.h>
 #include "GribDecodeLimits.h"
+#include "LatitudeGrid.h"
 
 #include "GribV2Record.h"
 
@@ -101,6 +102,7 @@ public:
   int earth_minor_scale_value;  // Scaled value of minor axis of oblate spheroid
                                 // Earth
 
+  LatitudeGrid latitudeGrid;
   int nx, ny;
   double slat, slon, latin1, latin2, splat, splon;
   double latD;
@@ -357,7 +359,7 @@ static void parse_earth(GRIBMessage *grib_msg) {
       uint4(b + 26);  // Scaled value of minor axis of oblate spheroid Earth
 }
 
-static LambertGrid lambertGeometry(const GRIBMetadata& md) {
+static std::pair<double, double> earthAxes(const GRIBMetadata& md) {
   double major = 0, minor = 0;
   const auto scaled = [](unsigned char scale, unsigned value) {
     const int exponent = scale & 0x80 ? -(scale & 0x7f) : scale;
@@ -381,13 +383,19 @@ static LambertGrid lambertGeometry(const GRIBMetadata& md) {
     case 6: major = minor = 6371229; break;
     case 8: major = minor = 6371200; break;
   }
+  return {major, minor};
+}
+
+static LambertGrid lambertGeometry(const GRIBMetadata& md) {
+  const auto [major, minor] = earthAxes(md);
   return {md.nx, md.ny, md.slat, md.slon, md.lats.lad, md.lons.lov,
           md.latin1, md.latin2, md.xinc.dxinc, md.yinc.dyinc, major, minor,
-          static_cast<unsigned>(md.scan_mode), static_cast<unsigned>(md.proj_flag)};
+          static_cast<unsigned>(md.scan_mode), static_cast<unsigned>(md.proj_flag),
+          md.gds_templ_num == 20};
 }
 
 static bool unpackGDS(GRIBMessage *grib_msg) {
-  int src, num_in_list;
+  int src;
   size_t ofs = grib_msg->offset / 8;
   unsigned char *b = grib_msg->buffer + ofs;
 
@@ -398,11 +406,8 @@ static bool unpackGDS(GRIBMessage *grib_msg) {
     return false;
   }
 
-  num_in_list = b[10]; /* quasi-regular grid indication */
-  if (num_in_list > 0) {
-    fprintf(stderr, "Unable to unpack quasi-regular grids");
-    return false;
-  }
+  const unsigned listWidth = b[10];
+  grib_msg->md.latitudeGrid = {};
 
   /* grid definition template number Table 3.1 */
   grib_msg->md.gds_templ_num = uint2(b + 12);
@@ -410,6 +415,9 @@ static bool unpackGDS(GRIBMessage *grib_msg) {
   if ((grib_msg->md.gds_templ_num == 0 || grib_msg->md.gds_templ_num == 40 ||
        grib_msg->md.gds_templ_num == 10) && len < 72) return false;
   if (grib_msg->md.gds_templ_num == 30 && len < 81) return false;
+  if (grib_msg->md.gds_templ_num == 20 && len < 65) return false;
+  if (listWidth && (grib_msg->md.gds_templ_num != 40 || b[11] != 1 ||
+                    listWidth > 4 || uint4(b + 30) != UINT32_MAX)) return false;
   switch (grib_msg->md.gds_templ_num) {
     case 0:  /* Latitude/Longitude Also called Equidistant Cylindrical or Plate
                 Caree */
@@ -434,9 +442,15 @@ static bool unpackGDS(GRIBMessage *grib_msg) {
       grib_msg->md.xinc.loinc =
           uint4(b + 63) / 1000000.; /* longitude increment */
 
-      if (grib_msg->md.gds_templ_num == 0)
+      if (grib_msg->md.gds_templ_num == 0) {
         grib_msg->md.yinc.lainc =
             uint4(b + 67) / 1000000.; /* latitude increment */
+      } else {
+        // Only standard microdegree coordinates are supported here.
+        if (uint4(b + 38) != 0 && uint4(b + 38) != 0xffffffffu)
+          return false;
+        grib_msg->md.yinc.lainc = 0;
+      }
 
       grib_msg->md.scan_mode = b[71]; /* scanning mode flag */
       break;
@@ -466,7 +480,9 @@ static bool unpackGDS(GRIBMessage *grib_msg) {
 
       grib_msg->md.xinc.loinc = uint4(b + 64) / 1000.; /* longitude increment */
       grib_msg->md.yinc.lainc = uint4(b + 68) / 1000.; /* latitude increment */
+      if (uint4(b + 64) == UINT32_MAX || uint4(b + 68) == UINT32_MAX) return false;
       break;
+    case 20: /* Polar stereographic */
     case 30: /* Lambert conformal grid */
       parse_earth(grib_msg);
 
@@ -491,6 +507,10 @@ static bool unpackGDS(GRIBMessage *grib_msg) {
       grib_msg->md.proj_flag = b[63]; /* projection center flag */
       grib_msg->md.scan_mode = b[64]; /* scanning mode flag */
 
+      if (grib_msg->md.gds_templ_num == 20) {
+        grib_msg->md.latin1 = grib_msg->md.latin2 = 0;
+        break;
+      }
       grib_msg->md.latin1 = int4(b + 65) / 1000000.; /* latin1 */
       grib_msg->md.latin2 = int4(b + 69) / 1000000.; /* latin2 */
 
@@ -506,8 +526,67 @@ static bool unpackGDS(GRIBMessage *grib_msg) {
       return false;
   }
   std::size_t count;
-  return grib_decode::gridSize(grib_msg->md.nx, grib_msg->md.ny, count) &&
-         uint4(b + 6) == count;
+  auto& grid = grib_msg->md;
+  if (listWidth) {
+    if (grid.ny < 2 || grid.ny > 16384 || len != 72 + listWidth * grid.ny)
+      return false;
+    std::vector<unsigned> pl(grid.ny);
+    const auto* pos = b + 72;
+    for (auto& total : pl)
+      for (unsigned i = 0; i < listWidth; ++i) total = (total << 8) | *pos++;
+    if (!grid.latitudeGrid.Gaussian(uint4(b + 67), grid.ny, grid.scan_mode & 64,
+                                    grid.slat, grid.lats.elat, 0.000501) ||
+        !grid.latitudeGrid.Reduced(pl, grid.scan_mode, grid.slon,
+                                   grid.lons.elon, grid.nx)) return false;
+    return grid.latitudeGrid.NativeCount() == uint4(b + 6);
+  }
+  if (!grib_decode::gridSize(grid.nx, grid.ny, count) || uint4(b + 6) != count)
+    return false;
+  if (grid.gds_templ_num != 10 && grid.gds_templ_num != 40) return true;
+
+  // Check the native geometry before offering any fields to the viewer.
+  // Unwrap a dateline crossing in the declared i scanning direction.
+  const bool northward = (grid.scan_mode & 0x40) != 0;
+  if ((grid.scan_mode & 0x0f) || northward != (grid.lats.elat > grid.slat) ||
+      std::abs(grid.slon) > 360 || std::abs(grid.lons.elon) > 360) return false;
+  const int sign = grid.scan_mode & 0x80 ? -1 : 1;
+  double span = sign * (grid.lons.elon - grid.slon);
+  if (span < 0) span += 360;
+  if (span <= 0 || span > 360) return false;
+  grid.lons.elon = grid.slon + sign * span;
+  if (grid.gds_templ_num == 40) {
+    // Some global products retain a millidegree-rounded increment even
+    // when the endpoints specify the full circle to microdegree precision.
+    const double globalStep = 360.0 / grid.nx;
+    if (std::abs(span + globalStep - 360) < 0.000002) {
+      if ((grid.rescomp & 0x20) &&
+          std::abs(grid.xinc.loinc - globalStep) > 0.000501) return false;
+      grid.lons.elon = grid.slon + sign * (360 - globalStep);
+    } else if ((grid.rescomp & 0x20) &&
+               std::abs(grid.xinc.loinc * (grid.nx - 1) - span) > grid.nx * 0.000001) {
+      return false;
+    }
+    return grid.latitudeGrid.Gaussian(uint4(b + 67), grid.ny, northward,
+                                      grid.slat, grid.lats.elat);
+  }
+  // NOAA NBM tags these two axis-aligned domains with a meridian in
+  // the orientation slot. Match the producer and domain, then still
+  // require the encoded endpoints to agree with the projected spacing.
+  const auto angle = uint4(b + 60);
+  const bool nbm = grib_msg->center_id == 7 && grib_msg->sub_center_id == 14;
+  const bool island = nbm && grid.scan_mode == 80 && grid.latD == 20 &&
+      ((angle == 295000000 && grid.nx == 339 && grid.ny == 225 &&
+        std::abs(grid.slon - 291.9722) < 0.001 && std::abs(grid.slat - 16.9775) < 0.001) ||
+       (angle == 200000000 && grid.nx == 625 && grid.ny == 561 &&
+        std::abs(grid.slon - 195.0305) < 0.001 && std::abs(grid.slat - 14.3515) < 0.001));
+  if (angle && !island) return false;
+  const auto [major, minor] = earthAxes(grid);
+  // Rounded WMO endpoints on island grids differ by up to 21 m. Keep
+  // the allowance below one percent of a cell and cap it at 25 m.
+  const double tolerance = std::min(25., 0.01 * std::min(grid.xinc.loinc, grid.yinc.lainc));
+  return grid.latitudeGrid.Mercator(major, minor, grid.latD, grid.xinc.loinc,
+                                    grid.yinc.lainc, grid.nx, grid.ny, span,
+                                    grid.slat, grid.lats.elat, tolerance);
 }
 
 static bool unpack_stat_proc(GRIBMessage *grib_msg, unsigned const char *b,
@@ -743,6 +822,7 @@ static bool unpackBMS(GRIBMessage *msg) {
   const std::size_t length = sectionLength(msg);
   std::size_t count;
   if (length < 6 || !grib_decode::gridSize(msg->md.nx, msg->md.ny, count)) return false;
+  if (msg->md.latitudeGrid.NativeCount()) count = msg->md.latitudeGrid.NativeCount();
   const unsigned indicator = b[5];
   if (indicator == 0) {
     const std::size_t packed = (count + 7) / 8;
@@ -788,20 +868,36 @@ static bool unpackCcsds(const GRIBMetadata& md, const unsigned char* bytes,
       md.ccsds_rsi == 0 || md.ccsds_rsi > 4096) return false;
 
   const unsigned stride = width <= 8 ? 1 : (width <= 16 ? 2 : 4);
-  if (packed > std::numeric_limits<std::size_t>::max() / stride) return false;
-  std::vector<unsigned char> decoded(packed * stride);
+  // AEC pads the last block. Decode that entire block before checking for
+  // unconsumed payload, but expose only the requested samples to the grid.
+  const std::size_t block = md.ccsds_block_size;
+  const std::size_t blocks = 1 + (packed - 1) / block;
+  if (blocks > std::numeric_limits<std::size_t>::max() / (block * stride))
+    return false;
+  std::vector<unsigned char> decoded(blocks * block * stride);
   aec_stream stream{};
   stream.next_in = bytes;
-  stream.avail_in = size;
+  // Withhold the last byte. libaec may read ahead after filling the output
+  // buffer, so total_in alone cannot detect a redundant tail of zero bytes.
+  stream.avail_in = size - 1;
   stream.next_out = decoded.data();
   stream.avail_out = decoded.size();
   stream.bits_per_sample = width;
   stream.block_size = md.ccsds_block_size;
   stream.rsi = md.ccsds_rsi;
   stream.flags = (md.ccsds_flags & ~AEC_DATA_3BYTE) | AEC_DATA_MSB;
-  const int result = aec_buffer_decode(&stream);
+  const int init = aec_decode_init(&stream);
+  if (init == AEC_MEM_ERROR) throw std::bad_alloc();
+  if (init != AEC_OK) return false;
+  int result = aec_decode(&stream, AEC_NO_FLUSH);
+  if (result == AEC_OK && stream.avail_in == 0 && stream.avail_out != 0) {
+    stream.avail_in = 1;
+    result = aec_decode(&stream, AEC_FLUSH);
+  }
+  aec_decode_end(&stream);
   if (result == AEC_MEM_ERROR) throw std::bad_alloc();
-  if (result != AEC_OK || stream.total_out != decoded.size()) return false;
+  if (result != AEC_OK || stream.total_out != decoded.size() ||
+      stream.total_in != size) return false;
 
   const auto* sample = decoded.data();
   for (std::size_t i = 0; i < count; ++i) {
@@ -819,9 +915,10 @@ static bool unpackCcsds(const GRIBMetadata& md, const unsigned char* bytes,
 
 // Section 7: validate blocks once, then decode with unchecked fast bit loads.
 // All temporary arrays have automatic ownership, including on allocation failure.
-static bool unpackDS(GRIBMessage *msg) {
+static bool unpackDS(GRIBMessage *msg, int type, zuchar* fieldMask) {
   std::size_t count;
   if (!grib_decode::gridSize(msg->md.nx, msg->md.ny, count)) return false;
+  if (msg->md.latitudeGrid.NativeCount()) count = msg->md.latitudeGrid.NativeCount();
   const unsigned char *bitmap = msg->md.bms_ind == 255 ? nullptr : msg->md.bitmap;
   if (bitmap && msg->bitmap_points != count) return false;
   const std::size_t packed = bitmap ? std::count(bitmap, bitmap + count, 1) : count;
@@ -872,6 +969,7 @@ static bool unpackDS(GRIBMessage *msg) {
         (templ == 3 && ((order != 1 && order != 2) || !descriptorWidth || descriptorWidth > 4))) return false;
     // Empty-group encoding represents an all-missing field.
     if (!groups) {
+      if (length != 5) return false;
       values.reset(new double[count]);
       std::fill(values.get(), values.get() + count, GRIB_MISSING_VALUE);
     } else {
@@ -963,14 +1061,37 @@ static bool unpackDS(GRIBMessage *msg) {
       values[i] = !bitmap || bitmap[i] ? msg->md.R + decoded[index++] * E / D : GRIB_MISSING_VALUE;
 #endif
   } else return false;
-  // Restore column-adjacent scanning to the row-major storage used by sampling.
-  if (msg->md.scan_mode & 0x20) {
-    std::unique_ptr<double[]> rows(new double[count]);
-    for (int y = 0; y < msg->md.ny; ++y)
-      for (int x = 0; x < msg->md.nx; ++x)
-        rows[std::size_t(y) * msg->md.nx + x] = values[std::size_t(x) * msg->md.ny + y];
+  const auto& grid = msg->md;
+  const bool adjacentI = !(grid.scan_mode & 0x20);
+  const bool alternating = grid.scan_mode & 0x10;
+  if (grid.latitudeGrid.NativeCount()) {
+    if (!grid.latitudeGrid.Expand(grid.nx, type, values)) return false;
+  } else if (!adjacentI || alternating) {
+    // Undo the alternating sweep before interpolating or rotating any
+    // field. The original message bitmap can still be reused by section 6.
+    auto rows = std::make_unique<double[]>(count);
+    for (int y = 0; y < grid.ny; ++y) {
+      for (int x = 0; x < grid.nx; ++x) {
+        const int i = adjacentI && alternating && y % 2 ? grid.nx - 1 - x : x;
+        const int j = !adjacentI && alternating && x % 2 ? grid.ny - 1 - y : y;
+        const auto dest = std::size_t(y) * grid.nx + x;
+        const auto source = adjacentI ? std::size_t(y) * grid.nx + i
+                                      : std::size_t(x) * grid.ny + j;
+        rows[dest] = values[source];
+        if (fieldMask && alternating) {
+          const auto bit = adjacentI ? dest : std::size_t(x) * grid.ny + y;
+          const auto flag = 128u >> (bit % 8);
+          if (rows[dest] == GRIB_NOTDEF) fieldMask[bit / 8] &= ~flag;
+          else fieldMask[bit / 8] |= flag;
+        }
+      }
+    }
     values.swap(rows);
   }
+  if ((grid.gds_templ_num == 10 || grid.gds_templ_num == 40) &&
+      !grid.latitudeGrid.Resample(grid.nx, grid.ny, type, grid.slat, grid.lats.elat,
+                                  values, fieldMask, adjacentI))
+    return false;
   delete[] msg->grids.gridpoints;
   msg->grids.gridpoints = values.release();
   return true;
@@ -1545,10 +1666,12 @@ void GribV2Record::readDataSet(ZUFILE *file) {
       case 3:  //  Section 3: Grid Definition Section
         if (skip == true) break;
         ok = unpackGDS(grib_msg);
+        if (!ok) invalidGrid = true;
         if (ok) {
           Ni = grib_msg->md.nx;
           Nj = grib_msg->md.ny;
-          if (grib_msg->md.gds_templ_num == 30) {
+          gridType = grib_msg->md.gds_templ_num;
+          if (gridType == 30 || gridType == 20) {
             // Projected coordinates must never be exposed as lat/lon endpoints.
             lambert = lambertGeometry(grib_msg->md);
             gridRelative = (grib_msg->md.rescomp & 8) != 0;
@@ -1566,14 +1689,7 @@ void GribV2Record::readDataSet(ZUFILE *file) {
           isScanJpositive = (scanFlags & 0x40) != 0;
           isAdjacentI = (scanFlags & 0x20) == 0;
           if (IsLambert()) break;
-          if (Lo1 >= 0 && Lo1 <= 180 && Lo2 < 0)
-            Lo2 +=
-                360.0;  // cross the 180 deg meridien,beetwen alaska and russia
-
-          if (isScanIpositive)
-            while (Lo1 > Lo2) {  // horizontal size > 360 °
-              Lo1 -= 360.0;
-            }
+          if (!UsesLatitudeGrid()) UnwrapLongitudes();
           if (Lo2 > Lo1) {
             lonMin = Lo1;
             lonMax = Lo2;
@@ -1623,6 +1739,14 @@ void GribV2Record::readDataSet(ZUFILE *file) {
             dataType = GRB_PRESSURE;
           else
             dataType = GribV2DataTypeForParameter(productDiscipline, dataCat, dataNum);
+          // An interval maximum/minimum must never be offered as the
+          // instantaneous 2 m temperature for chart or routing consumers.
+          if (dataType == GRB_TEMP &&
+              (productTemplate == 8 || productTemplate == 11 || productTemplate == 12)) {
+            const int statistic = grib_msg->md.stat_proc.t[0].proc_code;
+            if (statistic == 2) dataType = GRB_TMAX;
+            if (statistic == 3) dataType = GRB_TMIN;
+          }
           if (dataType == 255) {
             // printf("unused data type, skip\n");
             skip = true;
@@ -1661,7 +1785,7 @@ void GribV2Record::readDataSet(ZUFILE *file) {
         if (ok) {
           const auto& md = grib_msg->md;
           const std::uint64_t points = std::uint64_t(Ni) * Nj;
-          std::uint64_t extra = 8;
+          std::uint64_t extra = (UsesLatitudeGrid() || (md.scan_mode & 0x30)) ? 16 : 8;
           if (md.drs_templ_num == 2 || md.drs_templ_num == 3) extra = 20;
           if (md.drs_templ_num == 40 || md.drs_templ_num == 40000) extra = 64;
           // Include explicit/expanded bitmaps, decoder work arrays, scan
@@ -1678,7 +1802,10 @@ void GribV2Record::readDataSet(ZUFILE *file) {
         if (metadataOnly) break;
         ok = unpackBMS(grib_msg);
         if (ok) {
-          if (grib_msg->md.bms_ind != 255 && grib_msg->md.bmssize != 0) {
+          // Reduced fields materialize missing points as GRIB_NOTDEF on
+          // the new grid. Their original packed bitmap is message-local.
+          if (!grib_msg->md.latitudeGrid.NativeCount() &&
+              grib_msg->md.bms_ind != 255 && grib_msg->md.bmssize != 0) {
             hasBMS = true;
             BMSsize = grib_msg->md.bmssize;
             BMSbits = new zuchar[grib_msg->md.bmssize];
@@ -1688,10 +1815,11 @@ void GribV2Record::readDataSet(ZUFILE *file) {
         break;
       case 7:  // Section 7: Data Section
         if (!skip && !metadataOnly) {
-          ok = unpackDS(grib_msg);
+          ok = unpackDS(grib_msg, dataType, BMSbits);
           if (ok) {
             data = grib_msg->grids.gridpoints;
             grib_msg->grids.gridpoints = 0;
+            if (grib_msg->md.latitudeGrid.NativeCount()) RebuildBitmap();
           }
         }
         if (grib_msg->num_grids != 1) DS = true;
@@ -1960,6 +2088,8 @@ bool GribV2Record::readGribSection0_IS(ZUFILE *file, bool b_skip_initial_GRIB) {
     }
   }
 
+  // Distinguish a damaged message from clean EOF or trailing padding.
+  hasMessageHeader = true;
   seekStart = zu_tell(file) - 4;
   // totalSize = readInt3(file);
   if (unpackIS(file, grib_msg, metadataOnly, availableBytes) == false) {

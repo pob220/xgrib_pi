@@ -68,12 +68,12 @@ set(PACKAGE_CONTACT "Paul")
 set(PACKAGE "xgrib_pi")
 set(SHORT_DESCRIPTION "Display, download, and generate environmental GRIB files.")
 set(LONG_DESCRIPTION
-    "xGRIB converts supported Lambert conformal forecasts for chart display and sharing with compatible Weather Routing versions. A catalogue-installable GRIB viewer with integrated generation of combined weather, wave, and current GRIB files using an isolated native helper. Disable bundled GRIB before enabling xGRIB, then restart OpenCPN. Requires OpenCPN with plugin API 1.21 and a matching platform package."
+    "xGRIB converts supported Gaussian, Mercator, Lambert conformal and polar stereographic forecasts for chart display and sharing with compatible Weather Routing versions. Handles GRIB2 message padding and warns when a forecast is incomplete. A catalogue-installable GRIB viewer with integrated generation of combined weather, wave, and current GRIB files using an isolated native helper. Disable bundled GRIB before enabling xGRIB, then restart OpenCPN. Requires OpenCPN with plugin API 1.21 and a matching platform package."
 )
 
 set(VERSION_MAJOR "0")
-set(VERSION_MINOR "5")
-set(VERSION_PATCH "12")
+set(VERSION_MINOR "6")
+set(VERSION_PATCH "0")
 set(VERSION_TWEAK "0")
 set(VERSION_DATE "19/12/2026") # DD/MM/YYYY format
 set(OCPN_MIN_VERSION "ov511")
@@ -238,6 +238,7 @@ set(SRCS
     src/GribRecord.cpp
     src/GribV1Record.cpp
     src/LambertGrid.cpp
+    src/LatitudeGrid.cpp
     src/GribV2Record.cpp
     src/zuFile.cpp
     src/IsoLine.cpp
@@ -277,6 +278,7 @@ set(HDRS
     src/GribRecord.h
     src/GribRecordSet.h
     src/GribV1Record.h
+    src/LatitudeGrid.h
     src/GribV2Record.h
     src/IsoLine.h
     src/pi_ocpndc.h
@@ -825,8 +827,8 @@ if (NOT OCPN_FLATPAK_CONFIG)
       test/XgribReaderIntegrationTests.cpp
       src/GribVectorPolicy.cpp
       src/GribReader.cpp src/SystemMemory.cpp src/GribRecord.cpp src/GribV1Record.cpp
-      src/LambertGrid.cpp
-    src/GribV2Record.cpp src/zuFile.cpp)
+      src/LambertGrid.cpp src/LatitudeGrid.cpp
+      src/GribV2Record.cpp src/zuFile.cpp)
     target_include_directories(xgrib_reader_integration_tests PRIVATE
       ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(xgrib_reader_integration_tests PRIVATE
@@ -847,6 +849,10 @@ if (NOT OCPN_FLATPAK_CONFIG)
       COMMAND xgrib_reader_integration_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/wind-known.grb2
         --nul-padding)
+    add_test(NAME xgrib_reader_grib2_validation
+      COMMAND xgrib_reader_integration_tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/wind-known.grb2
+        --grib2-validation)
     add_test(NAME xgrib_reader_mixed_latitude_scan
       COMMAND xgrib_reader_integration_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/mixed-latitude-scan.grb2

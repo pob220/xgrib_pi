@@ -32,6 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "zuFile.h"
 #include "GribRecord.h"
+#include "LatitudeGrid.h"
 
 //----------------------------------------------
 class GribV1Record : public GribRecord {
@@ -44,9 +45,11 @@ public:
   GribV1Record() {}
 
   ~GribV1Record();
+  bool IsGaussian() const { return gridType == 4; }
 
 protected:
 private:
+  LatitudeGrid latitudeGrid;
   bool validSection(zuint offset, zuint size, zuint minimum) const;
   zuint periodSeconds(zuchar unit, zuchar P1, zuchar P2, zuchar range);
   //-----------------------------------------

@@ -60,6 +60,9 @@ public:
   bool hasMoreDataSet() const;
   std::unique_ptr<GribV2Record> TakeContinuation(int nextId);
   void ReadNextDataSet(ZUFILE* file, std::size_t budget);
+  bool HasMessageHeader() const { return hasMessageHeader; }
+  bool InvalidGrid() const { return invalidGrid; }
+  bool UsesLatitudeGrid() const { return gridType == 10 || gridType == 40; }
 
   bool IsLambert() const { return lambert.nx != 0; }
   const LambertGrid& ProjectionGrid() const { return lambert; }
@@ -77,6 +80,8 @@ private:
   std::size_t decodeScratch{};
   std::size_t availableBytes{GRIB_V2_UNLIMITED};
   bool metadataOnly{};
+  bool hasMessageHeader{};
+  bool invalidGrid{};
   bool gridRelative{};
 
   //-----------------------------------------
