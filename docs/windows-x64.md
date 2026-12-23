@@ -1,24 +1,26 @@
-# Windows x64 testing build
+# Windows x64 builds
 
 For the ordinary x86 host, matching release source, RelWithDebInfo builds and
 Generate troubleshooting, see [Windows Generate debugging](windows-generate-debugging.md).
 
-xGRIB 0.3.3.0 builds a native Windows x64 package for the OpenCPN 5.14.2 x64
-testing host. It is distinct from the Windows x86 package. The x64 OpenCPN
-installer is currently distributed from the OpenCPN unstable repository; its
-presence does not establish a stable x64 host release.
+xGRIB 0.6.1 adds a Windows x64 build for the OpenCPN 5.15.0 preview
+`5.15.0-0+287.c6e5e11` with wxWidgets 3.4.0.
 
-The CircleCI job downloads the pinned 5.14.2 installer and wxWidgets 3.2.9 x64
-archives listed in `ci/windows64-sdk.json` and verifies their SHA256 hashes. It
-extracts the host without installing it, generates an AMD64 import library from
-the actual `opencpn.exe` export table, then verifies every OpenCPN import in
-the built plugin against that same host. The environmental GRIB helper remains
-x64 and is exercised in the standalone tests.
+- For wxWidgets 3.4.0, download the xGRIB package ending in
+  `-MSVC-x64-wx340.tar.gz`. In OpenCPN, open **Options → Plugins → Import
+  plugin** and select the downloaded archive. Disable bundled GRIB before
+  enabling xGRIB, then restart OpenCPN.
+- For wxWidgets 3.3.4, use the Windows x64 build offered by the catalogue
+  for that host.
 
-Package metadata uses the host's `msvc-64` target, Windows target version `10`,
-`x86_64` architecture, and API 1.21 catalogue baseline. CI also compiles the
-plugin against API 1.22 headers. Those compatibility jobs retain test artifacts
-but only the API 1.21 packages enter the alpha publication workspace.
+Both hosts report the same `msvc-64` catalogue target, target version `10`
+and architecture `x86_64`. The preview package embeds this metadata for
+Plugin Manager import and is distributed separately so automatic catalogue
+updates select the build for wxWidgets 3.3.4.
 
-The x64 build, tests and host import check do not exercise the OpenCPN GUI.
-The separate Windows GUI runtime job currently tests the x86 host and package.
+The CircleCI jobs verify the installer and wxWidgets archives against
+`ci/windows64-sdk.json` or `ci/windows64-wx340-sdk.json`. Each job generates
+an AMD64 import library from the pinned `opencpn.exe`, checks the plugin's
+OpenCPN and wxWidgets imports, and runs the plugin and x64 helper tests. It
+also imports the packaged tarball into the pinned host, starts OpenCPN and
+checks that xGRIB initializes and OpenCPN exits normally, twice.

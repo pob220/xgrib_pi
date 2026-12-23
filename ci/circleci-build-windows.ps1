@@ -1,7 +1,23 @@
-param([ValidateSet("x86", "x64")][string] $PluginArchitecture = "x86")
+param(
+    [ValidateSet("x86", "x64")][string] $PluginArchitecture = "x86",
+    [switch] $Wx34Preview
+)
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+if ($Wx34Preview -and $PluginArchitecture -ne "x64") {
+    throw "The wxWidgets 3.4 preview requires -PluginArchitecture x64"
+}
+$target = "windows-$PluginArchitecture"
+$previewSuffix = ""
+$sdkFile = "windows64-sdk.json"
+if ($Wx34Preview) {
+    $previewSuffix = "-wx340"
+    $target += $previewSuffix
+    $sdkFile = "windows64-wx340-sdk.json"
+    $env:OCPN_TARGET = "MSVC-x64-wx340"
+}
 
 function Assert-NativeSuccess([string] $operation) {
     if ($LASTEXITCODE -ne 0) {
@@ -88,11 +104,11 @@ Set-Location $repo
 $visualStudio = Get-XgribVisualStudio2022
 $env:VCPKG_VISUAL_STUDIO_PATH = $visualStudio.installationPath
 Write-Host "Using VS 2022 for vcpkg and CMake: $env:VCPKG_VISUAL_STUDIO_PATH"
-$build = Join-Path $repo "build"
-$generatorBuild = Join-Path $repo "build-generator-x64"
-$generatorStage = Join-Path $repo "stage-generator-x64"
-$stage = Join-Path $repo "stage"
-$artifact = Join-Path $repo "artifacts\windows-$PluginArchitecture"
+$build = Join-Path $repo "build$previewSuffix"
+$generatorBuild = Join-Path $repo "build-generator-x64$previewSuffix"
+$generatorStage = Join-Path $repo "stage-generator-x64$previewSuffix"
+$stage = Join-Path $repo "stage$previewSuffix"
+$artifact = Join-Path $repo "artifacts\$target"
 $logDir = Join-Path $artifact "logs"
 $testDir = Join-Path $artifact "tests"
 $packageDir = Join-Path $artifact "package"
@@ -304,9 +320,10 @@ Invoke-NativeLogged `
 $sdkPin = $null
 $wxVersion = "3.2.8"
 if ($PluginArchitecture -eq "x64") {
-    $sdkPin = Get-Content (Join-Path $repo "ci\windows64-sdk.json") -Raw | ConvertFrom-Json
+    $sdkPath = Join-Path $PSScriptRoot $sdkFile
+    $sdkPin = Get-Content $sdkPath -Raw | ConvertFrom-Json
     $wxVersion = $sdkPin.wx_version
-    $env:WX_VER = "33"
+    $env:WX_VER = if ($Wx34Preview) { "34" } else { "33" }
 }
 $wxRoot = Join-Path $repo "cache\wxWidgets-$wxVersion"
 New-Item -ItemType Directory -Force $wxRoot | Out-Null
@@ -320,14 +337,14 @@ $wxHashAlgorithm = "SHA1"
 $wxLibraryDirectory = "lib\vc14x_dll"
 $hostCmakeArgs = @()
 if ($PluginArchitecture -eq "x64") {
-    $hostInstaller = Join-Path $repo "cache\opencpn-$($sdkPin.host_version)-x64.exe"
+    $hostInstaller = Join-Path $repo "cache\opencpn-$($sdkPin.host_version)-x64$previewSuffix.exe"
     if (-not (Test-Path $hostInstaller)) {
         Invoke-WebRequest $sdkPin.host_url -OutFile $hostInstaller
     }
     if ((Get-FileHash -Algorithm SHA256 $hostInstaller).Hash.ToLowerInvariant() -ne $sdkPin.host_sha256) {
         throw "Pinned OpenCPN x64 installer checksum mismatch"
     }
-    $hostRoot = Join-Path $repo "cache\opencpn-$($sdkPin.host_version)-x64-host"
+    $hostRoot = Join-Path $repo "cache\opencpn-$($sdkPin.host_version)-x64$previewSuffix-host"
     New-Item -ItemType Directory -Force $hostRoot | Out-Null
     & 7z x -y "-o$hostRoot" $hostInstaller | Out-Null
     Assert-NativeSuccess "Extracting pinned OpenCPN x64 host"
@@ -335,7 +352,7 @@ if ($PluginArchitecture -eq "x64") {
     if (-not (Test-Path $hostImage)) {
         throw "Pinned OpenCPN installer does not contain opencpn.exe"
     }
-    $importLibrary = Join-Path $repo "cache\opencpn-x64-host-sdk\opencpn.lib"
+    $importLibrary = Join-Path $repo "cache\opencpn-x64$previewSuffix-host-sdk\opencpn.lib"
     $libTool = Join-Path (Split-Path $dumpbin -Parent) "lib.exe"
     if (-not (Test-Path $libTool)) { throw "Cannot locate MSVC lib.exe" }
     python (Join-Path $repo "ci\windows64-host-imports.py") build $hostImage `
@@ -352,8 +369,7 @@ if ($PluginArchitecture -eq "x64") {
     if ($machines.Count -eq 0 -or $wrongMachines.Count -ne 0) {
         throw "Native host import library is not exclusively AMD64"
     }
-    Copy-Item (Join-Path $repo "ci\windows64-sdk.json") `
-        (Join-Path $artifact "host-sdk-manifest.json")
+    Copy-Item $sdkPath (Join-Path $artifact "host-sdk-manifest.json")
     $hostCmakeArgs = @("-DXGRIB_OPENCPN_IMPORT_LIBRARY=$importLibrary")
     $downloads = [ordered]@{}
     foreach ($entry in $sdkPin.wx_archives.PSObject.Properties) {
@@ -517,9 +533,22 @@ if ($PluginArchitecture -eq "x64") {
 if (-not ($helperHeaders -match "8664 machine \(x64\)")) {
     throw "Packaged environmental helper is not an x64 PE binary"
 }
-& $dumpbin /dependents $pluginBinary 2>&1 | Set-Content -Encoding utf8 `
-    (Join-Path $logDir "plugin-dependencies.log")
+$pluginDependencies = @(& $dumpbin /dependents $pluginBinary 2>&1)
 Assert-NativeSuccess "Inspecting xGRIB plugin dependencies"
+$pluginDependencies | Set-Content -Encoding utf8 (Join-Path $logDir "plugin-dependencies.log")
+if ($PluginArchitecture -eq "x64") {
+    $wxImports = @($pluginDependencies | ForEach-Object { $_.ToString().Trim() } |
+        Where-Object { $_ -match '^wx(?:base|msw)\S+\.dll$' })
+    if ($wxImports.Count -eq 0) {
+        throw "The xGRIB DLL has no wxWidgets imports"
+    }
+    foreach ($dll in $wxImports) {
+        if (-not (Test-Path (Join-Path $wxLib $dll) -PathType Leaf) -or
+            -not (Test-Path (Join-Path $hostRoot $dll) -PathType Leaf)) {
+            throw "xGRIB imports $dll, which is missing from the pinned host or toolkit"
+        }
+    }
+}
 & $dumpbin /dependents $packagedHelper 2>&1 | Set-Content -Encoding utf8 `
     (Join-Path $logDir "helper-dependencies.log")
 Assert-NativeSuccess "Inspecting environmental helper dependencies"
@@ -604,7 +633,7 @@ $packageChecksums | Set-Content -Encoding ascii `
 
 $result = [ordered]@{
     schema = "xgrib-target-result-v1"
-    target = "windows-$PluginArchitecture"
+    target = $target
     xgrib_repository_commit = (git rev-parse HEAD)
     xgrib_version = $packageVersion
     opencpn_version = "not-run"
