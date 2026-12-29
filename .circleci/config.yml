@@ -1,8 +1,6 @@
 version: 2.1
 jobs:
-  upgrade:
-    parameters:
-      mode: {type: string}
+  suite:
     machine:
       image: windows-server-2022-gui:current
       shell: powershell.exe -ExecutionPolicy Bypass
@@ -10,11 +8,11 @@ jobs:
     steps:
       - checkout
       - run:
-          name: Exercise stock OpenCPN Plugin Manager on a disposable desktop
+          name: Exercise all three wxWidgets 3.4 plugins on a disposable desktop
           command: |
             python -m pip install --disable-pip-version-check pywinauto==0.6.9 pywin32
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            python -u ci/upgrade/test_upgrade.py << parameters.mode >>
+            python -u ci/upgrade/test_suite.py stock
             exit $LASTEXITCODE
       - store_artifacts:
           path: reports
@@ -22,9 +20,4 @@ jobs:
 workflows:
   test_only:
     jobs:
-      - upgrade:
-          name: direct-download
-          mode: download
-      - upgrade:
-          name: from-cache
-          mode: cached
+      - suite
