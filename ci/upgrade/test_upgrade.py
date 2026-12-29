@@ -89,10 +89,10 @@ def click(h):
 def inspect_disk(label):
     v=store/'xgrib.version'
     files=store/'xgrib.files'
-    paths=list(profile.rglob('xgrib_pi.dll'))+list(host.rglob('xgrib_pi.dll'))
+    paths=[Path(os.environ['LOCALAPPDATA'])/'opencpn/plugins/xgrib_pi.dll']+list(profile.rglob('xgrib_pi.dll'))+list(host.rglob('xgrib_pi.dll'))
     if files.exists():
         paths += [Path(s.strip()) for s in files.read_text(errors='replace').splitlines() if s.strip().lower().endswith('xgrib_pi.dll')]
-        shutil.copyfile(files,out/(label+'.files'))
+        print(label,'manifest SHA256',sha(files))
     state=dict(version=v.read_text().strip() if v.exists() else None,manifest=files.exists(),
                dlls={str(p):sha(p) for p in set(paths) if p.is_file()},
                imported=(store/'imports/xgrib.xml').exists(),cached=[p.name for p in cache.glob('*xgrib*')])
@@ -101,13 +101,13 @@ def inspect_disk(label):
 def logs():return log.read_text(errors='replace') if log.exists() else ''
 def start(label):
     global proc
-    if log.exists():log.rename(out/(label+'-prior.log'))
+    if log.exists():log.unlink()
     proc=subprocess.Popen([host/'opencpn.exe','--no_opengl'],cwd=host,stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
     wait(lambda:'Finalize Canvases' in logs(),60)
     time.sleep(1.7)
     lines=[l for l in logs().splitlines() if 'xgrib' in l.lower() or 'wxWidgets version' in l]
     print(label,*lines[-10:],sep='\n')
-    record(label+'-started',bool(re.search(r'Initializing PlugIn:.*xgrib_pi\.dll',logs(),re.I)))
+    record(label+'-started',bool(re.search(r'Calling LateInit PlugIn:.*xgrib_pi\.dll',logs(),re.I)))
 def stop(label):
     subprocess.run([host/'opencpn.exe','--remote','--quit'],cwd=host,timeout=20,check=True)
     code=proc.wait(timeout=30)
@@ -119,7 +119,7 @@ def menu_cmd(menu):
         s=ctypes.create_unicode_buffer(256)
         ctypes.windll.user32.GetMenuStringW(menu,i,s,256,C.MF_BYPOSITION)
         child=gui.GetSubMenu(menu,i)
-        if child:
+        if child and gui.IsMenu(child):
             found=menu_cmd(child)
             if found:return found
         elif s.value.replace('&','').lower().startswith('options'):
