@@ -134,6 +134,7 @@ def options():
         send_keys('^,')
     dlg=wait(lambda:named('Options'))
     time.sleep(.8)
+    if named('^Import plugin',dlg,'Button'):return dlg
     for ctl in windows(dlg):
         if gui.GetClassName(ctl)!='SysListView32':continue
         view=ListViewWrapper(ctl)
@@ -143,7 +144,7 @@ def options():
             ix=labels.index('Plugins') if 'Plugins' in labels else 5
             view.get_item(ix).select()
             time.sleep(.7)
-            if not named('^xGRIB$',dlg):
+            if not named('^Import plugin',dlg,'Button'):
                 box=view.get_item_rect(ix)
                 gui.PostMessage(ctl,C.WM_LBUTTONDOWN,1,((box.top+12)<<16)+box.left+10)
                 gui.PostMessage(ctl,C.WM_LBUTTONUP,0,((box.top+12)<<16)+box.left+10)
@@ -160,7 +161,8 @@ def update():
     (out/'offer.txt').write_text(describe())
     click(button)
     manager=wait(lambda:named('^Plugin Manager$'))
-    confirm=wait(lambda:named('^Update$',manager,'Button'))
+    assert wait(lambda:named(r'^xGRIB\s+0[.]6[.]2[.]0$',manager))
+    confirm=wait(lambda:named('^(Update|Install)$',manager,'Button'))
     (out/'confirm.txt').write_text(describe())
     click(confirm)
     end=time.monotonic()+95
@@ -183,8 +185,39 @@ def update():
     (out/'updated.txt').write_text(describe())
     close=wait(lambda:named('^OK$',dlg,'Button'))
     click(close)
-    wait(lambda:not gui.IsWindowVisible(dlg))
+    wait(lambda:not gui.IsWindow(dlg) or not gui.IsWindowVisible(dlg))
     time.sleep(.8)
+def gui_recover(archive):
+    dlg=options()
+    click(wait(lambda:named('^Import plugin',dlg,'Button')))
+    chooser=wait(lambda:named('^Select tarball file|^Open$'))
+    time.sleep(.9)
+    edits=[h for h in windows(chooser) if gui.GetClassName(h)=='Edit']
+    print('open file controls',[(text(h),gui.GetClassName(gui.GetParent(h))) for h in edits])
+    field=next((h for h in edits if gui.GetClassName(gui.GetParent(h))=='ComboBox'),edits[-1])
+    gui.SendMessage(field,C.WM_SETTEXT,0,str(archive))
+    click(wait(lambda:named('^Open$',chooser,'Button')))
+    popup=wait(lambda:named('^Installation complete$|^OpenCPN Plugin Import Error$'),60)
+    msg=' '.join([text(popup)]+[text(h) for h in windows(popup)])[:512]
+    record('manual-import',msg)
+    assert 'Installation complete' in msg
+    click(wait(lambda:named('^OK$',popup,'Button')))
+    time.sleep(1)
+    item=wait(lambda:named('^xGRIB$',dlg))
+    panel=gui.GetParent(item)
+    check=named('^Enabled$',panel,'Button')
+    if not check:
+        click(panel)
+        check=wait(lambda:named('^Enabled$',panel,'Button'))
+    enabled=gui.SendMessage(check,C.BM_GETCHECK,0,0)
+    record('enabled-after-import',enabled)
+    if not enabled:click(check)
+    assert gui.SendMessage(check,C.BM_GETCHECK,0,0)==1
+    (out/'recovered.txt').write_text(describe())
+    click(wait(lambda:named('^OK$',dlg,'Button')))
+    wait(lambda:not gui.IsWindow(dlg) or not gui.IsWindowVisible(dlg))
+    time.sleep(1)
+
 def test():
     fetch('https://dl.cloudsmith.io/public/david-register/opencpn-unstable/raw/files/opencpn_5.15.0-0+223.053c598_setup_x64.exe',Path('stock.exe'),'da6c2a0c7cba59c5070fbdc3edfd22a4e28ad766bfe4e70760a89cdf789db4fe')
     subprocess.run(['7z','x','-y','-o'+str(host),'stock.exe'],stdout=subprocess.DEVNULL,check=True)
@@ -213,20 +246,14 @@ def test():
     stop('restart')
     assert 'offer' in report and 'Selected update: xGRIB' in (out/'update.log').read_text(errors='replace')
     if oldsha not in post['dlls'].values() or not report['restart-started']:
-        cmd('import-plugin',old)
+        start('manual')
+        gui_recover(old)
+        stop('manual')
         repaired=inspect_disk('repair')
         assert oldsha in repaired['dlls'].values()
         start('recovery')
         stop('recovery')
-        if not report['recovery-started']:
-            import re as regex
-            ini=cfg.read_text()
-            ini,n=regex.subn(r'(?ims)(^\[PlugIns/xgrib_pi\.dll\]\s*bEnabled=)0',r'\g<1>1',ini)
-            assert n==1
-            cfg.write_text(ini)
-            start('re-enabled')
-            stop('re-enabled')
-            assert report['re-enabled-started']
+        assert report['recovery-started']
         record('result','previous plugin was lost or disabled, manual recovery verified')
     else:record('result','working 0.6.0 retained')
 try:test()
