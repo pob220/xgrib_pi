@@ -118,8 +118,8 @@ def menu_cmd(menu):
     for i in range(gui.GetMenuItemCount(menu)):
         s=ctypes.create_unicode_buffer(256)
         ctypes.windll.user32.GetMenuStringW(menu,i,s,256,C.MF_BYPOSITION)
-        child=gui.GetSubMenu(menu,i)
-        if child and gui.IsMenu(child):
+        child=ctypes.windll.user32.GetSubMenu(menu,i)
+        if child:
             found=menu_cmd(child)
             if found:return found
         elif s.value.replace('&','').lower().startswith('options'):
@@ -139,8 +139,14 @@ def options():
         view=ListViewWrapper(ctl)
         labels=[view.get_item(i).text() for i in range(view.item_count())]
         print('tabs',labels)
-        if 'Plugins' in labels:
-            view.get_item(labels.index('Plugins')).select()
+        if 'Plugins' in labels or len(labels)==6:
+            ix=labels.index('Plugins') if 'Plugins' in labels else 5
+            view.get_item(ix).select()
+            time.sleep(.7)
+            if not named('^xGRIB$',dlg):
+                box=view.get_item_rect(ix)
+                gui.PostMessage(ctl,C.WM_LBUTTONDOWN,1,((box.top+12)<<16)+box.left+10)
+                gui.PostMessage(ctl,C.WM_LBUTTONUP,0,((box.top+12)<<16)+box.left+10)
             break
     time.sleep(1)
     return dlg
