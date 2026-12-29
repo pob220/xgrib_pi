@@ -1,23 +1,11 @@
 param(
-    [ValidateSet("x86", "x64")][string] $PluginArchitecture = "x86",
-    [switch] $Wx34Preview
+    [ValidateSet("x86", "x64")][string] $PluginArchitecture = "x86"
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
-if ($Wx34Preview -and $PluginArchitecture -ne "x64") {
-    throw "The wxWidgets 3.4 preview requires -PluginArchitecture x64"
-}
 $target = "windows-$PluginArchitecture"
-$previewSuffix = ""
-$sdkFile = "windows64-sdk.json"
-if ($Wx34Preview) {
-    $previewSuffix = "-wx340"
-    $target += $previewSuffix
-    $sdkFile = "windows64-wx340-sdk.json"
-    $env:OCPN_TARGET = "MSVC-x64-wx340"
-}
 
 function Assert-NativeSuccess([string] $operation) {
     if ($LASTEXITCODE -ne 0) {
@@ -104,10 +92,10 @@ Set-Location $repo
 $visualStudio = Get-XgribVisualStudio2022
 $env:VCPKG_VISUAL_STUDIO_PATH = $visualStudio.installationPath
 Write-Host "Using VS 2022 for vcpkg and CMake: $env:VCPKG_VISUAL_STUDIO_PATH"
-$build = Join-Path $repo "build$previewSuffix"
-$generatorBuild = Join-Path $repo "build-generator-x64$previewSuffix"
-$generatorStage = Join-Path $repo "stage-generator-x64$previewSuffix"
-$stage = Join-Path $repo "stage$previewSuffix"
+$build = Join-Path $repo "build"
+$generatorBuild = Join-Path $repo "build-generator-x64"
+$generatorStage = Join-Path $repo "stage-generator-x64"
+$stage = Join-Path $repo "stage"
 $artifact = Join-Path $repo "artifacts\$target"
 $logDir = Join-Path $artifact "logs"
 $testDir = Join-Path $artifact "tests"
@@ -320,10 +308,13 @@ Invoke-NativeLogged `
 $sdkPin = $null
 $wxVersion = "3.2.8"
 if ($PluginArchitecture -eq "x64") {
-    $sdkPath = Join-Path $PSScriptRoot $sdkFile
+    $sdkPath = Join-Path $PSScriptRoot "windows64-sdk.json"
     $sdkPin = Get-Content $sdkPath -Raw | ConvertFrom-Json
     $wxVersion = $sdkPin.wx_version
-    $env:WX_VER = if ($Wx34Preview) { "34" } else { "33" }
+    if ($wxVersion -notmatch '^3\.4\.\d+$') {
+        throw "Windows x64 requires wxWidgets 3.4, got $wxVersion"
+    }
+    $env:WX_VER = "34"
 }
 $wxRoot = Join-Path $repo "cache\wxWidgets-$wxVersion"
 New-Item -ItemType Directory -Force $wxRoot | Out-Null
@@ -337,14 +328,15 @@ $wxHashAlgorithm = "SHA1"
 $wxLibraryDirectory = "lib\vc14x_dll"
 $hostCmakeArgs = @()
 if ($PluginArchitecture -eq "x64") {
-    $hostInstaller = Join-Path $repo "cache\opencpn-$($sdkPin.host_version)-x64$previewSuffix.exe"
+    $hostRevision = $sdkPin.core_revision.Substring(0, 12)
+    $hostInstaller = Join-Path $repo "cache\opencpn-$($sdkPin.host_version)-x64-$hostRevision.exe"
     if (-not (Test-Path $hostInstaller)) {
         Invoke-WebRequest $sdkPin.host_url -OutFile $hostInstaller
     }
     if ((Get-FileHash -Algorithm SHA256 $hostInstaller).Hash.ToLowerInvariant() -ne $sdkPin.host_sha256) {
         throw "Pinned OpenCPN x64 installer checksum mismatch"
     }
-    $hostRoot = Join-Path $repo "cache\opencpn-$($sdkPin.host_version)-x64$previewSuffix-host"
+    $hostRoot = Join-Path $repo "cache\opencpn-$($sdkPin.host_version)-x64-$hostRevision-host"
     New-Item -ItemType Directory -Force $hostRoot | Out-Null
     & 7z x -y "-o$hostRoot" $hostInstaller | Out-Null
     Assert-NativeSuccess "Extracting pinned OpenCPN x64 host"
@@ -352,7 +344,7 @@ if ($PluginArchitecture -eq "x64") {
     if (-not (Test-Path $hostImage)) {
         throw "Pinned OpenCPN installer does not contain opencpn.exe"
     }
-    $importLibrary = Join-Path $repo "cache\opencpn-x64$previewSuffix-host-sdk\opencpn.lib"
+    $importLibrary = Join-Path $repo "cache\opencpn-x64-$hostRevision-host-sdk\opencpn.lib"
     $libTool = Join-Path (Split-Path $dumpbin -Parent) "lib.exe"
     if (-not (Test-Path $libTool)) { throw "Cannot locate MSVC lib.exe" }
     python (Join-Path $repo "ci\windows64-host-imports.py") build $hostImage `
@@ -539,10 +531,14 @@ $pluginDependencies | Set-Content -Encoding utf8 (Join-Path $logDir "plugin-depe
 if ($PluginArchitecture -eq "x64") {
     $wxImports = @($pluginDependencies | ForEach-Object { $_.ToString().Trim() } |
         Where-Object { $_ -match '^wx(?:base|msw)\S+\.dll$' })
-    if ($wxImports.Count -eq 0) {
-        throw "The xGRIB DLL has no wxWidgets imports"
+    if ($wxImports -notcontains "wxbase34u_vc14x_x64.dll" -or
+        $wxImports -notcontains "wxmsw34u_core_vc14x_x64.dll") {
+        throw "The xGRIB DLL must import the x64 wxWidgets 3.4 base and core libraries"
     }
     foreach ($dll in $wxImports) {
+        if ($dll -notmatch '^wx(?:base|msw)34u(?:_\w+)?_vc14x_x64\.dll$') {
+            throw "Unexpected Windows x64 wxWidgets import: $dll"
+        }
         if (-not (Test-Path (Join-Path $wxLib $dll) -PathType Leaf) -or
             -not (Test-Path (Join-Path $hostRoot $dll) -PathType Leaf)) {
             throw "xGRIB imports $dll, which is missing from the pinned host or toolkit"

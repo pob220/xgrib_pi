@@ -10,12 +10,12 @@ that same engine on a background worker behind its native touch interface.
 Both paths use the same provider adapters, date-line geometry, UTC handling
 and output validation. Generated files open directly in xGRIB.
 
-### 0.6.1 Windows x64 preview
+### 0.6.2 Windows x64
 
-The 0.6.1 release adds a Windows x64 package for the OpenCPN 5.15.0 preview
-with wxWidgets 3.4.0. xGRIB features and forecast handling are the same as in
-0.6.0. See the [Windows x64 builds](docs/windows-x64.md) for package selection
-and import instructions.
+Windows x64 now requires OpenCPN with wxWidgets 3.4. Check the host version
+before updating because older x64 hosts share the same catalogue target.
+Windows x86 continues to use wxWidgets 3.2. See [Windows x64 builds](docs/windows-x64.md)
+for compatibility and installation details.
 
 ### 0.6.0 forecast grids and GRIB2 reader
 

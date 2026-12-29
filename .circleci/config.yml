@@ -174,10 +174,6 @@ jobs:
   windows-x64:
     parameters:
       api_headers: {type: string, default: "1.21"}
-      target:
-        type: enum
-        enum: [windows-x64, windows-x64-wx340]
-        default: windows-x64
     machine:
       image: windows-server-2022-gui:current
       shell: powershell.exe -ExecutionPolicy Bypass
@@ -185,7 +181,7 @@ jobs:
     environment:
       XGRIB_API_HEADER_VERSION: << parameters.api_headers >>
       OCPN_TARGET: MSVC-x64
-      WX_VER: "32"
+      WX_VER: "34"
     steps:
       - checkout
       - windows-toolchain-cache-key
@@ -193,30 +189,26 @@ jobs:
           keys:
             - windows-vcpkg-2026-06-24-mixed-release-v4-{{ checksum "ci/windows-vcpkg-deps.txt" }}-{{ checksum "ci/vcpkg-triplets/x64-windows-release.cmake" }}-{{ checksum "ci/vcpkg-triplets/x86-windows-release.cmake" }}-{{ checksum "cache/windows-toolchain-id.txt" }}
       - run:
-          name: Native Windows x64 build, tests and package (<< parameters.target >>)
-          command: |
-            .\ci\circleci-build-windows.ps1 -PluginArchitecture x64 `
-              -Wx34Preview:('<< parameters.target >>' -eq 'windows-x64-wx340')
+          name: Native Windows x64 build, tests and package with wxWidgets 3.4
+          command: .\ci\circleci-build-windows.ps1 -PluginArchitecture x64
           no_output_timeout: 45m
       - run:
           name: Prepare x64 JUnit results
           when: always
           command: |
             New-Item -ItemType Directory -Force test-results | Out-Null
-            if (Test-Path artifacts/<< parameters.target >>/tests) {
-              Get-ChildItem artifacts/<< parameters.target >>/tests -File -Filter "*ctest.xml" |
+            if (Test-Path artifacts/windows-x64/tests) {
+              Get-ChildItem artifacts/windows-x64/tests -File -Filter "*ctest.xml" |
                 ForEach-Object { Copy-Item $_.FullName -Destination test-results }
             }
       - store_test_results:
           path: test-results
       - store_artifacts:
-          path: artifacts/<< parameters.target >>
-          destination: << parameters.target >>
+          path: artifacts/windows-x64
+          destination: windows-x64
       - when:
           condition:
-            and:
-              - equal: ["1.21", << parameters.api_headers >>]
-              - equal: [windows-x64, << parameters.target >>]
+            equal: ["1.21", << parameters.api_headers >>]
           steps:
             - persist_to_workspace:
                 root: .
@@ -426,11 +418,6 @@ workflows:
           requires: [windows-vcpkg-dependencies]
           filters: *std-filters
       - windows-x64:
-          requires: [windows-vcpkg-dependencies]
-          filters: *std-filters
-      - windows-x64:
-          name: windows-x64-wx340
-          target: windows-x64-wx340
           requires: [windows-vcpkg-dependencies]
           filters: *std-filters
       - windows-opencpn-runtime:
