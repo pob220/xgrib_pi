@@ -123,7 +123,7 @@ def menu_cmd(menu):
             found=menu_cmd(child)
             if found:return found
         elif s.value.replace('&','').lower().startswith('options'):
-            return gui.GetMenuItemID(menu,i)
+            return ctypes.windll.user32.GetMenuItemID(menu,i)
 def options():
     main=wait(lambda:next((w for w in windows() if gui.GetMenu(w)),None))
     action=menu_cmd(gui.GetMenu(main))
