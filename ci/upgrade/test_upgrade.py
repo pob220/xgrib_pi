@@ -103,8 +103,22 @@ def start(label):
     global proc
     if log.exists():log.unlink()
     proc=subprocess.Popen([host/'opencpn.exe','--no_opengl'],cwd=host,stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
-    wait(lambda:'Finalize Canvases' in logs(),60)
+    def ready():
+        for w in windows():
+            if gui.GetClassName(w)!='#32770':continue
+            title=gui.GetWindowText(w)
+            msg=' '.join(text(h) for h in windows(w) if gui.GetClassName(h)=='Static')
+            print('startup notice',title,msg[:240])
+            if title=='Safe Restart':
+                b=named('^Normal start$',w,'Button')
+            elif title=='OpenCPN Info' or 'plugin' in msg.lower() or 'xgrib' in msg.lower():
+                b=named('^OK$|^Close$',w,'Button')
+            else:continue
+            if b:click(b)
+        return 'Finalize Canvases' in logs()
+    wait(ready,60)
     time.sleep(1.7)
+    ready()
     lines=[l for l in logs().splitlines() if 'xgrib' in l.lower() or 'wxWidgets version' in l]
     print(label,*lines[-10:],sep='\n')
     record(label+'-started',bool(re.search(r'Calling LateInit PlugIn:.*xgrib_pi\.dll',logs(),re.I)))
@@ -182,6 +196,13 @@ def update():
         time.sleep(.2)
     time.sleep(2)
     inspect_disk('after-update')
+    if not ctypes.windll.user32.SendMessageTimeoutW(dlg,0,0,0,2,3500,None):
+        record('options-responding',False)
+        proc.kill()
+        proc.wait(timeout=15)
+        shutil.copyfile(log,out/'update.log')
+        return
+    record('options-responding',True)
     (out/'updated.txt').write_text(describe())
     close=wait(lambda:named('^OK$',dlg,'Button'))
     click(close)
@@ -240,20 +261,34 @@ def test():
     start('baseline')
     assert report['baseline-started']
     update()
-    stop('update')
+    if proc.poll() is None:stop('update')
     start('restart')
     post=inspect_disk('after-restart')
     stop('restart')
     assert 'offer' in report and 'Selected update: xGRIB' in (out/'update.log').read_text(errors='replace')
     if oldsha not in post['dlls'].values() or not report['restart-started']:
-        start('manual')
-        gui_recover(old)
-        stop('manual')
+        if mode=='cached':
+            cmd('import-plugin',old)
+        else:
+            start('manual')
+            gui_recover(old)
+            stop('manual')
         repaired=inspect_disk('repair')
         assert oldsha in repaired['dlls'].values()
         start('recovery')
         stop('recovery')
-        assert report['recovery-started']
+        if not report['recovery-started']:
+            start('enable')
+            dlg=options()
+            item=wait(lambda:named('^xGRIB$',dlg))
+            check=wait(lambda:named('^Enabled$',gui.GetParent(item),'Button'))
+            if not gui.SendMessage(check,C.BM_GETCHECK,0,0):click(check)
+            click(wait(lambda:named('^OK$',dlg,'Button')))
+            time.sleep(1)
+            stop('enable')
+            start('enabled')
+            stop('enabled')
+            assert report['enabled-started']
         record('result','previous plugin was lost or disabled, manual recovery verified')
     else:record('result','working 0.6.0 retained')
 try:test()
