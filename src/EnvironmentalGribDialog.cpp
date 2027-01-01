@@ -853,6 +853,21 @@ void EnvironmentalGribDialog::PrepareForParentShutdown() {
 void EnvironmentalGribDialog::SetCurrentViewPort(const PlugIn_ViewPort& vp) {
   m_currentViewPort = vp;
   m_hasCurrentViewPort = vp.bValid;
+  // The constructor's fixed bbox is a European example area. On the first
+  // valid viewport, start from the chart the user is looking at instead, so
+  // regional sources (RTOFS, HRRR, UKV...) are not sent a far-away area.
+  if (m_areaSeededFromChart || m_smokeTestConfigured) return;
+  const auto chart = CurrentChartBounds();
+  if (!chart) return;
+  m_areaSeededFromChart = true;
+  m_applyingAreaPreset = true;
+  m_west->ChangeValue(wxString::Format("%.6f", chart->west));
+  m_south->ChangeValue(wxString::Format("%.6f", chart->south));
+  m_east->ChangeValue(wxString::Format("%.6f", chart->east));
+  m_north->ChangeValue(wxString::Format("%.6f", chart->north));
+  m_applyingAreaPreset = false;
+  RefreshOutputFilenameDefault();
+  AppendLog("Area set from the current chart view.");
 }
 
 void EnvironmentalGribDialog::OnCheckDependencies(wxCommandEvent&) {
@@ -1076,6 +1091,12 @@ void EnvironmentalGribDialog::OnGenerate(wxCommandEvent&) {
     return;
   }
   if (copernicusForecast && !ConfirmLargeCopernicusRequest()) {
+    AppendLog("Generation cancelled before launch.");
+    return;
+  }
+  if (m_generateCurrents->GetValue() && mode == 0 &&
+      !IsOfflineTidalSelected() && currentSource.Contains("RTOFS") &&
+      !ValidateRtofsRequest()) {
     AppendLog("Generation cancelled before launch.");
     return;
   }
@@ -1741,8 +1762,9 @@ void EnvironmentalGribDialog::UpdateProviderUi() {
                 "source dataset is required.");
   } else if (currentRtofs) {
     currentNote =
-        "Current source: NOAA RTOFS Global ocean-current forecast. Global/no "
-        "account. "
+        "Current source: NOAA RTOFS ocean-current forecast. No account. "
+        "Coverage is limited to the US East, US West and Alaska regional "
+        "files; the bbox must fit inside one of them. "
         "Useful for offshore ocean-current routing, including Gulf Stream-type "
         "circulation where model guidance is available. "
         "Current guidance is typically 6-hourly.";
@@ -1956,6 +1978,54 @@ bool EnvironmentalGribDialog::ValidateUkvRequest() {
     }
   }
   return true;
+}
+
+bool EnvironmentalGribDialog::ValidateRtofsRequest() {
+  // Mirrors kRegions in environmental-grib-generator src/rtofs.cpp: NOMADS
+  // publishes RTOFS NetCDF only for these regional subsets, and the whole
+  // bbox must fit inside one of them.
+  struct Region {
+    const char* name;
+    double west, south, east, north;
+  };
+  static const Region kRegions[] = {
+      {"US East (100W-35W, 0N-55N)", -100.0, 0.0, -35.0, 55.0},
+      {"US West (170W-105W, 10N-65N)", -170.0, 10.0, -105.0, 65.0},
+      {"Alaska (180W-120W, 45N-75N)", -180.0, 45.0, -120.0, 75.0},
+  };
+  double west = 0.0;
+  double south = 0.0;
+  double east = 0.0;
+  double north = 0.0;
+  if (!m_west->GetValue().ToDouble(&west) ||
+      !m_south->GetValue().ToDouble(&south) ||
+      !m_east->GetValue().ToDouble(&east) ||
+      !m_north->GetValue().ToDouble(&north))
+    return true;  // Let the generator report malformed coordinates.
+
+  const double width = east > west ? east - west : east + 360.0 - west;
+  for (const Region& region : kRegions) {
+    double start = west;
+    while (start < region.west) start += 360.0;
+    while (start >= region.west + 360.0) start -= 360.0;
+    if (start + width <= region.east + 1e-8 && south >= region.south &&
+        north <= region.north)
+      return true;
+  }
+
+  wxString message =
+      "NOAA RTOFS currents are only published for these regions, and the "
+      "whole bbox must fit inside one of them:\n";
+  for (const Region& region : kRegions)
+    message += wxString("  - ") + region.name + "\n";
+  message += wxString::Format(
+      "\nRequested bbox: W %.3f, S %.3f, E %.3f, N %.3f.\n\n"
+      "Choose \"Current chart area\" while zoomed in on your area, enter a "
+      "smaller bbox, or select a different current source.",
+      west, south, east, north);
+  AppendLog(message);
+  wxMessageBox(message, "RTOFS area unavailable", wxOK | wxICON_WARNING, this);
+  return false;
 }
 
 bool EnvironmentalGribDialog::ValidateMetNoRequest() {
